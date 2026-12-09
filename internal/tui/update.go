@@ -194,27 +194,49 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 		}
 		m.page(-step)
 	case "g", "home":
-		m.moveTo(0)
+		if m.allFiles {
+			m.moveTo(0)
+		} else {
+			lo, _ := m.fileTargets(m.curPos().File)
+			m.moveTo(lo)
+		}
 	case "G", "end":
-		m.moveTo(len(m.targets) - 1)
+		if m.allFiles {
+			m.moveTo(len(m.targets) - 1)
+		} else {
+			_, hi := m.fileTargets(m.curPos().File)
+			m.moveTo(hi)
+		}
+	case "shift+down", "ctrl+down", "super+down", "alt+down", "J":
+		m.extendSelection(+1)
+	case "shift+up", "ctrl+up", "super+up", "alt+up", "K":
+		m.extendSelection(-1)
+	case "right", "tab":
+		m.gotoFile(m.curPos().File + 1)
+	case "left", "shift+tab":
+		m.gotoFile(m.curPos().File - 1)
+	case "a":
+		m.toggleAllFiles()
+	case "1", "2", "3", "4", "5":
+		return m.commentWithKind(review.Kinds[key[0]-'1'])
 	case "n":
 		m.jump(+1, func(p review.Position) bool { return p.Line == 0 })
 	case "p", "N":
 		m.jumpHunkBack()
-	case "]", "tab":
+	case "]":
 		m.jump(+1, review.Position.IsHeader)
-	case "[", "shift+tab":
+	case "[":
 		m.jump(-1, review.Position.IsHeader)
 	case "}":
 		m.jump(+1, func(p review.Position) bool { return len(m.threadsAt(p)) > 0 })
 	case "{":
 		m.jump(-1, func(p review.Position) bool { return len(m.threadsAt(p)) > 0 })
-	case "h", "left":
+	case "h":
 		if !m.wrap && m.xoff > 0 {
 			m.xoff = max(m.xoff-8, 0)
 			m.dirtyAll()
 		}
-	case "l", "right":
+	case "l":
 		if !m.wrap {
 			m.xoff += 8
 			m.dirtyAll()
@@ -235,9 +257,17 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 			m.selStart = m.cursor
 			m.setStatus("selecting: move to extend, c to comment on the range, esc to cancel", false)
 		}
+	case "o":
+		m.toggleRun()
+	case "O":
+		m.toggleAllRuns()
 	case "c", "enter":
 		if key == "enter" && m.curPos().IsHeader() && m.selStart < 0 {
 			m.toggleFold(m.curPos().File)
+			return nil
+		}
+		if _, folded := m.foldedRun(m.curPos()); folded {
+			m.toggleRun()
 			return nil
 		}
 		if m.selStart < 0 {
@@ -312,12 +342,16 @@ func (m *Model) page(rows int) {
 	if rows < 0 {
 		dir = -1
 	}
-	if t := m.targetAtRow(cur+rows, dir); t >= 0 {
+	t := m.targetAtRow(cur+rows, dir)
+	switch {
+	case t >= 0:
+	case rows > 0:
+		t = m.targetAtRow(len(m.rows)-1, -1)
+	default:
+		t = m.targetAtRow(0, 1)
+	}
+	if t >= 0 {
 		m.cursor = t
-	} else if rows > 0 {
-		m.cursor = len(m.targets) - 1
-	} else {
-		m.cursor = 0
 	}
 	if m.selStart >= 0 && m.targets[m.cursor].File != m.targets[m.selStart].File {
 		m.selStart = -1
@@ -393,4 +427,18 @@ func (m *Model) toggleViewed() {
 	} else {
 		m.ensureVisible()
 	}
+}
+
+// commentWithKind starts a new thread of the given kind on the line (or the
+// selected range), even when the line already has one.
+func (m *Model) commentWithKind(kind review.Kind) tea.Cmd {
+	if _, folded := m.foldedRun(m.curPos()); folded {
+		m.toggleRun()
+		return nil
+	}
+	cmd := m.openEditor(edNew, nil, 0)
+	if m.editor != nil {
+		m.editor.kind = kind
+	}
+	return cmd
 }

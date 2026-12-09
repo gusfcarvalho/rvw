@@ -36,6 +36,19 @@ func LineSide(l *diff.Line) (Side, int) {
 	return SideNew, l.NewNo
 }
 
+// LineNo returns the line number of l on the given side, or 0 when the line
+// does not exist there. Context lines exist on both sides, so a comment made
+// on a removed line still finds it when a later diff shows it as unchanged.
+func LineNo(l *diff.Line, side Side) int {
+	switch {
+	case side == SideOld && l.Kind != diff.Added:
+		return l.OldNo
+	case side == SideNew && l.Kind != diff.Removed:
+		return l.NewNo
+	}
+	return 0
+}
+
 // Locate finds where a comment is anchored in the current diff. When the
 // commented line moved (other edits shifted it), the comment's line numbers
 // are updated in place. ok is false when the code is no longer in the diff.
@@ -54,8 +67,8 @@ func Locate(files []*diff.File, c *Comment) (pos Position, ok bool) {
 	best, bestDist := Position{}, -1
 	for hi, h := range f.Hunks {
 		for li, l := range h.Lines {
-			side, no := LineSide(l)
-			if side != c.Side {
+			no := LineNo(l, c.Side)
+			if no == 0 {
 				continue
 			}
 			if no == c.Line && (!hasText || l.Content == text) {
@@ -72,7 +85,7 @@ func Locate(files []*diff.File, c *Comment) (pos Position, ok bool) {
 	if bestDist < 0 {
 		return header, false
 	}
-	_, no := LineSide(files[fi].Hunks[best.Hunk].Lines[best.Line])
+	no := LineNo(files[fi].Hunks[best.Hunk].Lines[best.Line], c.Side)
 	if c.StartLine != 0 && c.StartSide == c.Side {
 		c.StartLine += no - c.Line
 	}
@@ -124,4 +137,14 @@ func (a Anchors) FileThreads(file int) (threads, pending int) {
 		}
 	}
 	return threads, pending
+}
+
+// AnyIn reports whether a thread is anchored on lines [from, to) of a hunk.
+func (a Anchors) AnyIn(file, hunk, from, to int) bool {
+	for li := from; li < to; li++ {
+		if len(a.At[Position{File: file, Hunk: hunk, Line: li}]) > 0 {
+			return true
+		}
+	}
+	return false
 }

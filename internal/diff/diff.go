@@ -47,6 +47,9 @@ type Line struct {
 	// with a similar line on the other side. Nil means no word-level
 	// highlighting applies.
 	Segments []Segment
+	// Unrelated marks a removed line with no counterpart among the lines
+	// added in its place: text that was dropped rather than rewritten.
+	Unrelated bool
 }
 
 // Hunk is a contiguous block of changes introduced by an @@ header.
@@ -116,4 +119,24 @@ func (f *File) MaxLineNo() int {
 		}
 	}
 	return m
+}
+
+// MinFoldRun is the smallest run of unrelated removed lines worth folding.
+const MinFoldRun = 3
+
+// UnrelatedRun reports whether line li of the hunk starts a foldable run of
+// unrelated removed lines, and where the run ends (exclusive).
+func (h *Hunk) UnrelatedRun(li int) (end int, ok bool) {
+	isUnrelated := func(i int) bool {
+		l := h.Lines[i]
+		return l.Kind == Removed && l.Unrelated
+	}
+	if !isUnrelated(li) || (li > 0 && isUnrelated(li-1)) {
+		return 0, false
+	}
+	end = li
+	for end < len(h.Lines) && isUnrelated(end) {
+		end++
+	}
+	return end, end-li >= MinFoldRun
 }

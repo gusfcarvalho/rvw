@@ -97,7 +97,7 @@ func (m *Model) rowText(i int, cache map[cacheKey][]string) string {
 		return rw.text
 	}
 	switch rw.kind {
-	case rkLine, rkFileHeader:
+	case rkLine, rkFileHeader, rkFold:
 		t, ok := m.tindex[rw.pos]
 		if !ok {
 			return rw.text
@@ -132,6 +132,10 @@ func (m *Model) renderTarget(p review.Position, hl render.Highlight) []string {
 			File: f, Collapsed: m.collapsed[p.File], Viewed: m.rev.IsViewed(f.Path()),
 			Focused: true, Threads: threads, Pending: pending,
 		}, m.opts())}
+	}
+	if end, folded := m.foldedRun(p); folded {
+		h := f.Hunks[p.Hunk]
+		return []string{m.r.Fold(render.FoldView{Lines: h.Lines[p.Line:end], NumWidth: render.NumWidth(f), Highlight: hl}, m.opts())}
 	}
 	lv := render.LineView{Line: m.lineAt(p), NumWidth: render.NumWidth(f), Highlight: hl}
 	if cs := m.anchors.At[p]; len(cs) > 0 {
@@ -222,13 +226,14 @@ func (m *Model) statusBar() string {
 		key("esc", "cancel")
 	case m.selStart >= 0:
 		left = append(left, span(" VISUAL ", render.Style{Fg: t.PanelBg, Bg: t.Accent, Bold: true}))
-		key("c", "comment on range")
+		key("c 1-5", "comment on range")
+		key("⇧↑↓", "extend")
 		key("esc", "cancel")
 	default:
 		key("c", "comment")
-		key("v", "select")
-		key("n/p", "hunk")
-		key("]/[", "file")
+		key("1-5", "kind")
+		key("v/⇧↑↓", "select")
+		key("←/→", "file")
 		key("S", "submit")
 		key("?", "help")
 		key("q", "quit")

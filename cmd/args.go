@@ -27,6 +27,8 @@ var ownLong = map[string]flagArity{
 	"export":      requiredValue,
 	"screen":      noValue,
 	"size":        requiredValue,
+	"all-removed": noValue,
+	"all-files":   noValue,
 	"help":        noValue,
 	"version":     noValue,
 }

@@ -8,8 +8,10 @@ import (
 	"github.com/gusfcarvalho/rvw/internal/review"
 )
 
-// Print writes the whole diff, with review threads inline, to w.
-func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors, o Options) error {
+// Print writes the whole diff, with review threads inline, to w. With
+// fold, runs of removed lines that have no counterpart in the new text (and
+// no comments) are shown as a single row.
+func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors, o Options, fold bool) error {
 	now := time.Now()
 	emit := func(rows ...string) error {
 		for _, row := range rows {
@@ -46,8 +48,16 @@ func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors
 			if err := emit(r.HunkHeader(h, numW, o)); err != nil {
 				return err
 			}
-			for li, l := range h.Lines {
+			for li := 0; li < len(h.Lines); li++ {
+				l := h.Lines[li]
 				pos := review.Position{File: fi, Hunk: hi, Line: li}
+				if end, ok := h.UnrelatedRun(li); ok && fold && !anchors.AnyIn(fi, hi, li, end) {
+					if err := emit(r.Fold(FoldView{Lines: h.Lines[li:end], NumWidth: numW}, o)); err != nil {
+						return err
+					}
+					li = end - 1
+					continue
+				}
 				lv := LineView{Line: l, NumWidth: numW}
 				if cs := anchors.At[pos]; len(cs) > 0 {
 					lv.Thread = r.Theme.KindColor(cs[0].Kind)

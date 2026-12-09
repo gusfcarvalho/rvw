@@ -277,17 +277,24 @@ func changeLenAround(ops []op, i, dir int) (del, ins int) {
 	return del, ins
 }
 
-// AnnotateFiles fills Line.Segments for every paired removed/added line.
+// AnnotateFiles realigns the changed blocks of every hunk (see Realign) and
+// fills Line.Segments for lines paired with their rewritten version.
+// Combined (merge conflict) diffs are only annotated in place.
 func AnnotateFiles(files []*diff.File) {
 	for _, f := range files {
 		for _, h := range f.Hunks {
-			AnnotateHunk(h)
+			if f.Unmerged {
+				AnnotateHunk(h)
+			} else {
+				Realign(h)
+			}
 		}
 	}
 }
 
 // AnnotateHunk pairs each block of removed lines with the block of added
-// lines that follows it and computes word-level segments for each pair.
+// lines that follows it and computes word-level segments for each pair,
+// without reordering lines.
 func AnnotateHunk(h *diff.Hunk) {
 	lines := h.Lines
 	for i := 0; i < len(lines); {

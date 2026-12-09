@@ -99,7 +99,7 @@ func TestPrintIncludesThreads(t *testing.T) {
 		Thread: []review.Message{{Author: "me", Body: "why new?"}}}
 	var buf bytes.Buffer
 	r := New(LightTheme(), 4)
-	if err := r.Print(&buf, files, review.Index(files, []*review.Comment{c}), Options{Width: 80, Wrap: true}); err != nil {
+	if err := r.Print(&buf, files, review.Index(files, []*review.Comment{c}), Options{Width: 80, Wrap: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	out := ansi.Strip(buf.String())

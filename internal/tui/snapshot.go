@@ -97,6 +97,11 @@ func (m *Model) captureView() *review.ViewState {
 	if m.selStart >= 0 {
 		v.Selection = m.anchorOf(m.targets[m.selStart])
 	}
+	v.AllRemoved = m.showUnrelated
+	v.AllFiles = m.allFiles
+	for p := range m.expanded {
+		v.Expanded = append(v.Expanded, m.anchorOf(p))
+	}
 	for fi, c := range m.collapsed {
 		if c {
 			v.Collapsed = append(v.Collapsed, m.files[fi].Path())
@@ -156,6 +161,13 @@ func (m *Model) applyViewOptions(v *review.ViewState) {
 	m.wrap, m.xoff = v.Wrap, v.XOffset
 	for fi, f := range m.files {
 		m.collapsed[fi] = slices.Contains(v.Collapsed, f.Path())
+	}
+	m.showUnrelated = v.AllRemoved
+	m.allFiles = v.AllFiles
+	for _, a := range v.Expanded {
+		if p, ok := m.posOf(a); ok {
+			m.expanded[p] = true
+		}
 	}
 	m.buildTargets()
 	if t, ok := m.targetOf(v.Cursor); ok {

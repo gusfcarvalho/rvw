@@ -15,6 +15,12 @@ type ViewState struct {
 	Selection *Anchor `json:"selection,omitempty"`
 	// Collapsed lists the folded files.
 	Collapsed []string `json:"collapsed,omitempty"`
+	// AllRemoved shows every unrelated removed line; Expanded lists the runs
+	// of them unfolded one by one.
+	AllRemoved bool `json:"all_removed,omitempty"`
+	// AllFiles shows every file at once instead of one file at a time.
+	AllFiles bool      `json:"all_files,omitempty"`
+	Expanded []*Anchor `json:"expanded,omitempty"`
 	// Overlay is the open dialog: help, files, comments, submit, quit or
 	// delete.
 	Overlay   string       `json:"overlay,omitempty"`

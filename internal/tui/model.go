@@ -36,6 +36,11 @@ type Config struct {
 	// SnapshotDir is where snapshots are written (default: next to the
 	// review file).
 	SnapshotDir string
+	// AllRemoved shows removed lines that have no counterpart in the new
+	// text instead of folding them.
+	AllRemoved bool
+	// AllFiles shows every file in one scroll instead of one file at a time.
+	AllFiles bool
 }
 
 // Result reports what happened during the session.
@@ -65,6 +70,9 @@ const (
 	rkEditor
 	rkNote
 	rkBlank
+	// rkFold stands for a folded run of unrelated removed lines; its pos is
+	// the run's first line.
+	rkFold
 )
 
 // row is one screen row of the laid out diff.
@@ -77,7 +85,9 @@ type row struct {
 	text   string
 }
 
-func (r row) isTarget() bool { return r.kind == rkFileHeader || r.kind == rkLine }
+func (r row) isTarget() bool {
+	return r.kind == rkFileHeader || r.kind == rkLine || r.kind == rkFold
+}
 
 type overlay int
 
@@ -146,6 +156,17 @@ type Model struct {
 	// restore is a saved view applied once the terminal size is known.
 	restore *review.ViewState
 	profile string
+
+	// showUnrelated disables folding of unrelated removed lines; expanded
+	// holds the runs unfolded one by one (keyed by their first line).
+	showUnrelated bool
+	expanded      map[review.Position]bool
+
+	// allFiles shows every file at once; otherwise only the cursor's file
+	// (shown) is laid out. lastPos remembers the cursor in each file.
+	allFiles bool
+	shown    int
+	lastPos  map[int]review.Position
 }
 
 // New builds the model.
@@ -155,18 +176,22 @@ func New(cfg Config) *Model {
 		theme = render.LightTheme()
 	}
 	m := &Model{
-		cfg:       cfg,
-		files:     cfg.Files,
-		rev:       cfg.Review,
-		r:         render.New(theme, cfg.TabWidth),
-		themeAuto: cfg.Theme == "" || cfg.Theme == "auto",
-		now:       cfg.Now,
-		save:      cfg.Save,
-		wrap:      cfg.Wrap,
-		selStart:  -1,
-		collapsed: make([]bool, len(cfg.Files)),
-		fileRows:  make([][]row, len(cfg.Files)),
-		fileDirty: make([]bool, len(cfg.Files)),
+		cfg:           cfg,
+		files:         cfg.Files,
+		rev:           cfg.Review,
+		r:             render.New(theme, cfg.TabWidth),
+		themeAuto:     cfg.Theme == "" || cfg.Theme == "auto",
+		now:           cfg.Now,
+		save:          cfg.Save,
+		wrap:          cfg.Wrap,
+		selStart:      -1,
+		showUnrelated: cfg.AllRemoved,
+		expanded:      map[review.Position]bool{},
+		allFiles:      cfg.AllFiles,
+		lastPos:       map[int]review.Position{},
+		collapsed:     make([]bool, len(cfg.Files)),
+		fileRows:      make([][]row, len(cfg.Files)),
+		fileDirty:     make([]bool, len(cfg.Files)),
 	}
 	if m.now == nil {
 		m.now = time.Now
@@ -267,8 +292,11 @@ func (m *Model) buildTargets() {
 			continue
 		}
 		for hi, h := range f.Hunks {
-			for li := range h.Lines {
+			for li := 0; li < len(h.Lines); li++ {
 				add(review.Position{File: fi, Hunk: hi, Line: li})
+				if end, folded := m.foldedRun(review.Position{File: fi, Hunk: hi, Line: li}); folded {
+					li = end - 1
+				}
 			}
 		}
 	}
@@ -295,15 +323,17 @@ func (m *Model) layout() {
 	if m.width == 0 {
 		return
 	}
+	m.syncShown()
+	m.rows = m.rows[:0]
 	for fi := range m.files {
+		if !m.allFiles && fi != m.shown {
+			continue
+		}
 		if m.fileDirty[fi] || m.fileRows[fi] == nil {
 			m.fileRows[fi] = m.layoutFile(fi)
 			m.fileDirty[fi] = false
 		}
-	}
-	m.rows = m.rows[:0]
-	for _, rs := range m.fileRows {
-		m.rows = append(m.rows, rs...)
+		m.rows = append(m.rows, m.fileRows[fi]...)
 	}
 	n := len(m.targets)
 	m.tFirst, m.tLast, m.tItemLast = resize(m.tFirst, n), resize(m.tLast, n), resize(m.tItemLast, n)
@@ -316,7 +346,7 @@ func (m *Model) layout() {
 			continue
 		}
 		switch rw.kind {
-		case rkFileHeader, rkLine:
+		case rkFileHeader, rkLine, rkFold:
 			if m.tFirst[t] < 0 {
 				m.tFirst[t] = i
 			}
@@ -353,8 +383,15 @@ func (m *Model) layoutFile(fi int) []row {
 		}
 		for hi, h := range f.Hunks {
 			rows = append(rows, row{kind: rkHunk, pos: review.Position{File: fi, Hunk: hi, Line: -1}, text: m.r.HunkHeader(h, numW, o)})
-			for li, l := range h.Lines {
+			for li := 0; li < len(h.Lines); li++ {
+				l := h.Lines[li]
 				pos := review.Position{File: fi, Hunk: hi, Line: li}
+				if end, folded := m.foldedRun(pos); folded {
+					fv := render.FoldView{Lines: h.Lines[li:end], NumWidth: numW}
+					rows = append(rows, row{kind: rkFold, pos: pos, text: m.r.Fold(fv, o)})
+					li = end - 1
+					continue
+				}
 				lv := render.LineView{Line: l, NumWidth: numW}
 				if cs := m.anchors.At[pos]; len(cs) > 0 {
 					lv.Thread = m.r.Theme.KindColor(cs[0].Kind)
@@ -393,6 +430,7 @@ func (m *Model) clampTop() {
 // ensureVisible scrolls so the cursor line (and, when it fits, its threads
 // and editor) is on screen with a little context around it.
 func (m *Model) ensureVisible() {
+	m.syncShown()
 	if m.needLayout {
 		m.layout()
 	}
@@ -531,4 +569,151 @@ func firstLine(s string) string {
 	s = strings.TrimSpace(s)
 	l, _, _ := strings.Cut(s, "\n")
 	return l
+}
+
+// foldedRun reports whether p starts a run of unrelated removed lines that
+// is currently folded, and where the run ends. Runs holding a comment are
+// never folded.
+func (m *Model) foldedRun(p review.Position) (end int, folded bool) {
+	if p.IsHeader() {
+		return 0, false
+	}
+	end, ok := m.files[p.File].Hunks[p.Hunk].UnrelatedRun(p.Line)
+	if !ok || m.showUnrelated || m.expanded[p] || m.anchors.AnyIn(p.File, p.Hunk, p.Line, end) {
+		return end, false
+	}
+	return end, true
+}
+
+// runStart returns the first line of the unrelated run containing p.
+func (m *Model) runStart(p review.Position) (review.Position, bool) {
+	l := m.lineAt(p)
+	if l == nil || !l.Unrelated || l.Kind != diff.Removed {
+		return p, false
+	}
+	h := m.files[p.File].Hunks[p.Hunk]
+	for p.Line > 0 && h.Lines[p.Line-1].Unrelated && h.Lines[p.Line-1].Kind == diff.Removed {
+		p.Line--
+	}
+	_, ok := h.UnrelatedRun(p.Line)
+	return p, ok
+}
+
+// toggleRun folds or unfolds the unrelated run under the cursor.
+func (m *Model) toggleRun() {
+	start, ok := m.runStart(m.curPos())
+	if !ok {
+		m.setStatus("not on removed lines without a counterpart (O toggles them all)", false)
+		return
+	}
+	_, folded := m.foldedRun(start)
+	switch {
+	case folded:
+		m.expanded[start] = true
+	case m.showUnrelated:
+		m.setStatus("all removed lines are shown: O folds them", false)
+		return
+	case !m.expanded[start]:
+		m.setStatus("lines with comments stay visible", false)
+		return
+	default:
+		delete(m.expanded, start)
+	}
+	m.buildTargets()
+	if t, ok := m.tindex[start]; ok && !m.expanded[start] {
+		m.cursor = t
+	}
+	m.dirty(start.File)
+	m.ensureVisible()
+}
+
+// toggleAllRuns shows or folds every unrelated run.
+func (m *Model) toggleAllRuns() {
+	m.showUnrelated = !m.showUnrelated
+	clear(m.expanded)
+	m.buildTargets()
+	m.dirtyAll()
+	m.ensureVisible()
+	if m.showUnrelated {
+		m.setStatus("showing removed lines without a counterpart (O folds them)", false)
+	} else {
+		m.setStatus("folding removed lines without a counterpart (O shows them)", false)
+	}
+}
+
+// syncShown follows the cursor to its file when one file is shown at a time,
+// and remembers the cursor position in each file.
+func (m *Model) syncShown() {
+	if len(m.targets) == 0 {
+		return
+	}
+	p := m.curPos()
+	m.lastPos[p.File] = p
+	if m.allFiles || p.File == m.shown {
+		return
+	}
+	m.shown = p.File
+	m.top = 0
+	m.needLayout = true
+}
+
+// fileTargets returns the first and last target index of a file.
+func (m *Model) fileTargets(fi int) (lo, hi int) {
+	lo = m.tindex[review.Position{File: fi, Hunk: -1, Line: -1}]
+	hi = len(m.targets) - 1
+	if fi+1 < len(m.files) {
+		hi = m.tindex[review.Position{File: fi + 1, Hunk: -1, Line: -1}] - 1
+	}
+	return lo, hi
+}
+
+// gotoFile switches to file fi, back where the cursor was in it (its header
+// the first time).
+func (m *Model) gotoFile(fi int) {
+	switch {
+	case fi < 0:
+		m.setStatus("already at the first file", false)
+		return
+	case fi >= len(m.files):
+		m.setStatus("already at the last file", false)
+		return
+	}
+	t, _ := m.fileTargets(fi)
+	if p, ok := m.lastPos[fi]; ok {
+		if i, ok := m.tindex[p]; ok {
+			t = i
+		}
+	}
+	m.moveTo(t)
+}
+
+// toggleAllFiles switches between one file at a time and all files.
+func (m *Model) toggleAllFiles() {
+	m.allFiles = !m.allFiles
+	m.needLayout = true
+	m.ensureVisible()
+	if m.allFiles {
+		m.setStatus("showing all files (a: one file at a time)", false)
+	} else {
+		m.setStatus("one file at a time: ←/→ switch files (a: all files)", false)
+	}
+}
+
+// extendSelection grows (or starts) a range selection by one line.
+func (m *Model) extendSelection(dir int) {
+	cur := m.curPos()
+	if cur.IsHeader() {
+		m.setStatus("move to a diff line to start a selection", false)
+		return
+	}
+	if m.selStart < 0 {
+		m.selStart = m.cursor
+	}
+	next := m.cursor + dir
+	if next < 0 || next >= len(m.targets) || m.targets[next].IsHeader() || m.targets[next].File != cur.File {
+		return
+	}
+	m.cursor = next
+	m.ensureVisible()
+	m.setStatus("selecting: c (or 1-5) comments on the range, esc cancels", false)
 }

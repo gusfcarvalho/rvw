@@ -2,6 +2,8 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +76,16 @@ func (h *harness) keys(keys ...string) {
 			msg = tea.KeyPressMsg{Code: tea.KeyEnter}
 		case "ctrl+s":
 			msg = tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
+		case "left":
+			msg = tea.KeyPressMsg{Code: tea.KeyLeft}
+		case "right":
+			msg = tea.KeyPressMsg{Code: tea.KeyRight}
+		case "shift+down":
+			msg = tea.KeyPressMsg{Code: tea.KeyDown, Mod: tea.ModShift}
+		case "shift+up":
+			msg = tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModShift}
+		case "super+down":
+			msg = tea.KeyPressMsg{Code: tea.KeyDown, Mod: tea.ModSuper}
 		default:
 			r := []rune(k)[0]
 			msg = tea.KeyPressMsg{Code: r, Text: k}
@@ -358,5 +370,137 @@ func TestSnapshotRestoresDialogs(t *testing.T) {
 		saved.View.Width, saved.View.Height)
 	if after != before {
 		t.Errorf("restored dialog differs.\nbefore:\n%s\nafter:\n%s", ansi.Strip(before), ansi.Strip(after))
+	}
+}
+
+// threatsHarness loads a rewritten markdown section (git's one big block of
+// removals followed by one of additions) into the viewer.
+func threatsHarness(t *testing.T) *harness {
+	read := func(p string) []string {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	}
+	oldLines, newLines := read("../worddiff/testdata/threats_old.md"), read("../worddiff/testdata/threats_new.md")
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,%d +1,%d @@\n", len(oldLines), len(newLines))
+	for _, l := range oldLines {
+		b.WriteString("-" + l + "\n")
+	}
+	for _, l := range newLines {
+		b.WriteString("+" + l + "\n")
+	}
+	files := diff.Parse(b.String())
+	worddiff.AnnotateFiles(files)
+	h := &harness{}
+	h.m = New(Config{Files: files, Review: review.New("R", time.Now()), Theme: "dark", Wrap: true,
+		Save: func(string, *review.Review) error { h.saves++; return nil }})
+	h.send(tea.WindowSizeMsg{Width: 120, Height: 200})
+	return h
+}
+
+func TestUnrelatedRemovalsFold(t *testing.T) {
+	h := threatsHarness(t)
+	screen := h.screen()
+	if strings.Contains(screen, "### T3: Rogue Provider Registration") {
+		t.Fatalf("dropped T3 section should be folded:\n%s", screen)
+	}
+	if !strings.Contains(screen, "removed lines with no counterpart") {
+		t.Fatalf("fold row missing:\n%s", screen)
+	}
+
+	// Go to the fold and open it.
+	// The dropped section ends the hunk, so G lands on its fold.
+	h.keys("G")
+	if _, folded := h.m.foldedRun(h.m.curPos()); !folded {
+		t.Fatalf("cursor at %+v, want the fold", h.m.curPos())
+	}
+	h.keys("o")
+	if !strings.Contains(h.screen(), "### T3: Rogue Provider Registration") {
+		t.Fatal("o should unfold the run")
+	}
+	h.keys("o")
+	if strings.Contains(h.screen(), "### T3: Rogue Provider Registration") {
+		t.Fatal("o on an unfolded run should fold it again")
+	}
+	h.keys("O")
+	if strings.Contains(h.screen(), "removed lines with no counterpart") {
+		t.Fatal("O should show every removed line")
+	}
+
+	// Commented lines are never hidden.
+	h.keys("O")
+	h.keys("o")
+	h.keys("j", "c")
+	h.typeText("why was T3 dropped?")
+	h.keys("ctrl+s", "k", "o")
+	if !strings.Contains(h.screen(), "### T3: Rogue Provider Registration") {
+		t.Fatal("a run with a comment must stay visible")
+	}
+}
+
+func TestOneFileAtATime(t *testing.T) {
+	h := newHarness(t)
+	m := h.m
+	screen := h.screen()
+	if !strings.Contains(screen, "docs/VALIDATION.md") || strings.Contains(screen, "var a = 10") {
+		t.Fatalf("only the first file should be on screen:\n%s", screen)
+	}
+	h.keys("j") // remember a line in the first file
+	first := m.curPos()
+
+	h.keys("right")
+	screen = h.screen()
+	if m.curPos().File != 1 || !strings.Contains(screen, "var a = 10") || strings.Contains(screen, "every generator spec type") {
+		t.Fatalf("→ should show only main.go:\n%s", screen)
+	}
+	h.keys("right")
+	if !strings.Contains(m.status, "last file") {
+		t.Errorf("status = %q", m.status)
+	}
+	h.keys("left")
+	if m.curPos() != first {
+		t.Errorf("← should return to %+v, at %+v", first, m.curPos())
+	}
+
+	h.keys("a")
+	if screen := h.screen(); !strings.Contains(screen, "var a = 10") || !strings.Contains(screen, "every generator spec type") {
+		t.Fatalf("a should show all files:\n%s", screen)
+	}
+}
+
+func TestShiftArrowsSelect(t *testing.T) {
+	h := newHarness(t)
+	h.keys("right", "j", "shift+down", "super+down", "shift+down")
+	if h.m.selStart < 0 {
+		t.Fatal("shift+down should start a selection")
+	}
+	h.keys("4")
+	if h.m.editor == nil || h.m.editor.kind != review.KindSuggestion {
+		t.Fatal("4 should open a suggestion on the range")
+	}
+	h.typeText("range")
+	h.keys("ctrl+s")
+	c := h.m.rev.Comments[0]
+	if c.Kind != review.KindSuggestion || c.StartLine == 0 || len(c.Code) != 4 {
+		t.Errorf("comment = %+v", c)
+	}
+}
+
+func TestKindKeys(t *testing.T) {
+	h := newHarness(t)
+	for i, kind := range review.Kinds {
+		h.keys(string(rune('1' + i)))
+		if h.m.editor == nil || h.m.editor.kind != kind || h.m.editor.mode != edNew {
+			t.Fatalf("%d should open a new %s", i+1, kind)
+		}
+		h.typeText("x")
+		h.keys("ctrl+s")
+	}
+	// Every key started its own thread, even on a line that had one.
+	if n := len(h.m.anchors.At[h.m.curPos()]); n != len(review.Kinds) {
+		t.Errorf("threads on the line = %d, want %d", n, len(review.Kinds))
 	}
 }

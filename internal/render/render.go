@@ -485,3 +485,26 @@ func (r *Renderer) Note(text string, numW int, o Options) string {
 	}
 	return bar(o.Width, nil, r.Mark(HLNone), left, nil)
 }
+
+// FoldView is a folded run of removed lines that have no counterpart in the
+// new text.
+type FoldView struct {
+	Lines     []*diff.Line
+	NumWidth  int
+	Highlight Highlight
+}
+
+// Fold renders the single row standing for a folded run of removed lines.
+func (r *Renderer) Fold(v FoldView, o Options) string {
+	t := r.Theme
+	ls := r.lineStyles(diff.Removed, v.Highlight)
+	first, last := v.Lines[0].OldNo, v.Lines[len(v.Lines)-1].OldNo
+	nums := fmt.Sprintf(" %*d %*s ", v.NumWidth, first, v.NumWidth, "")
+	text := fmt.Sprintf("⋯ %d removed lines with no counterpart in the new text (%d–%d) · o to show", len(v.Lines), first, last)
+	left := []Span{
+		{nums + " ", ls.gutter},
+		{ls.signText, ls.sign},
+		{" " + text, Style{Fg: t.DelSign, Italic: true}},
+	}
+	return bar(o.Width, ls.base.Bg, r.Mark(v.Highlight), left, nil)
+}

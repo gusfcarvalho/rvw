@@ -29,6 +29,12 @@ whole line.
 - **Word-level highlighting.** Removed and added lines are paired by similarity
   and diffed token by token. Changed words are underlined and emphasised; lines
   that were rewritten entirely are not cluttered with noise.
+- **Rewrites you can review.** git reports a reworded passage as one block of
+  removed lines followed by one block of added lines, so a sentence and its new
+  version can end up a screen apart. rvw re-diffs those blocks: each line is
+  shown right above its rewritten version (with word highlights), lines that are
+  the same on both sides become context again, and removed text with no
+  counterpart in the new text is folded into a single row (`o` to show it).
 - **Everything `git diff` accepts**: `rvw main...HEAD`, `rvw --cached`,
   `rvw HEAD~3 -- docs/`, `rvw --no-index a b`, `git diff | rvw`. Output formats
   rvw does not render (`--stat`, `--name-only`, `--word-diff`, …) go straight to git.
@@ -43,7 +49,8 @@ whole line.
   Replies an LLM appends to a thread show up inline the next time you open rvw.
 - **Comments follow the code.** When lines move, comments move with them; when the
   code is gone they are shown as *outdated* with the snapshot they were made on.
-- Soft wrapping (or truncation with horizontal scroll), folding, "viewed" files,
+- One file at a time (`←`/`→` to switch, `a` for all files), soft wrapping (or
+  truncation with horizontal scroll), folding, "viewed" files,
   file and comment pickers, mouse wheel and click, dark and light themes.
 - Non-interactive output when piped (`rvw | less -R`, `rvw --print`) including
   the comment threads.
@@ -84,6 +91,8 @@ rvw's own flags (everything else is passed to `git diff`):
 | `--color[=auto\|always\|never]`, `--no-color` | colors when printing |
 | `--theme auto\|dark\|light` | color theme (auto asks the terminal) |
 | `--no-wrap` | start with long lines truncated |
+| `--all-files` | show all files in one scroll instead of one at a time |
+| `--all-removed` | show removed lines with no counterpart instead of folding them |
 | `--no-mouse` | disable mouse (keeps native text selection) |
 | `--tab-width <n>` | tab width (default 4) |
 | `--stdin` | read the diff from stdin |
@@ -113,13 +122,17 @@ A git ref named `comments` or `version` would collide with these; use
 | `ctrl+d`/`ctrl+u`, `space`/`b` | half page / page down and up |
 | `g`/`G` | top / bottom |
 | `n`/`p` | next / previous hunk |
-| `]`/`[`, `tab` | next / previous file |
+| `→`/`←`, `tab` | next / previous file, back where you left it |
+| `]`/`[` | next / previous file header |
+| `a` | one file at a time / all files |
 | `}`/`{` | next / previous comment |
 | `c`, `enter` | comment on the line (replies if it has a thread; on a header: file comment) |
-| `v` | start/stop a range selection; `c` comments on the range |
+| `1` … `5` | new comment of a kind: comment, question, issue, suggestion, nit |
+| `v`, `shift+↑`/`shift+↓`, `J`/`K` | select a range of lines (`ctrl`/`cmd`/`alt`+arrows too, when the terminal passes them on); then `c` or `1`…`5` |
 | `r` / `e` / `d` / `x` | reply / edit / delete / resolve the thread on the line |
 | `m` | mark the file as viewed (folds it) |
 | `z` / `Z` | fold the file / all files |
+| `o` / `O` | show or fold removed lines that have no counterpart (here / everywhere) |
 | `w` | toggle wrapping; `h`/`l` scroll when not wrapping |
 | `f` / `C` | file list / comment list (type to filter) |
 | `S` | submit the review: confirm all pending comments |

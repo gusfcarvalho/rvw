@@ -38,6 +38,8 @@ type options struct {
 	export     string
 	screen     bool
 	size       string
+	allRemoved bool
+	allFiles   bool
 	help       bool
 	version    bool
 }
@@ -64,9 +66,10 @@ review can be reopened anywhere, exactly as it was:
   rvw --open r.json --screen   print the saved screen without a terminal
 
 Keys (press ? in the viewer for the full list):
-  j/k ↑/↓  move          c / enter  comment (or reply)    S  submit review
-  n/p      next/prev hunk   v       select a range        q  quit
-  ]/[      next/prev file   r e d x reply edit delete resolve`
+  j/k ↑/↓  move              c / enter  comment (or reply)    S  submit review
+  ←/→      prev/next file    1 … 5      comment, question, issue, suggestion, nit
+  n/p      next/prev hunk    v ⇧↑/⇧↓    select lines          q  quit
+  o/O      show removed lines with no counterpart (here/all)`
 
 func newRootCmd() *cobra.Command {
 	o := &options{}
@@ -109,6 +112,8 @@ func newRootCmd() *cobra.Command {
 	f.StringVar(&o.export, "export", "", "write a self-contained review file (diff + comments) to this path and exit")
 	f.BoolVar(&o.screen, "screen", false, "print one frame of the viewer (the saved screen with --open) and exit")
 	f.StringVar(&o.size, "size", "", "screen size for --screen, as WIDTHxHEIGHT")
+	f.BoolVar(&o.allFiles, "all-files", false, "show all files in one scroll instead of one file at a time")
+	f.BoolVar(&o.allRemoved, "all-removed", false, "show removed lines that have no counterpart in the new text instead of folding them")
 	f.BoolVarP(&o.help, "help", "h", false, "show help")
 	f.BoolVar(&o.version, "version", false, "show version")
 
@@ -218,6 +223,8 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 		Title:       rev.DiffCommand,
 		Patch:       patch,
 		SnapshotDir: filepath.Dir(path),
+		AllRemoved:  o.allRemoved,
+		AllFiles:    o.allFiles,
 	}
 	if src == fromFile {
 		cfg.Title += "  · " + filepath.Base(path)
@@ -398,7 +405,7 @@ func printDiff(o *options, files []*diff.File, rev *review.Review, stdout io.Wri
 		}
 	}
 	r := render.New(pickTheme(o.theme, tty && isTerminal(os.Stdin)), o.tabWidth)
-	return r.Print(w, files, review.Index(files, rev.Comments), opts)
+	return r.Print(w, files, review.Index(files, rev.Comments), opts, !o.allRemoved)
 }
 
 // printScreen prints one frame of the viewer: the saved screen of a
