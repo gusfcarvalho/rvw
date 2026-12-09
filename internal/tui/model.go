@@ -29,6 +29,13 @@ type Config struct {
 	Now func() time.Time
 	// Save overrides persistence (tests).
 	Save func(path string, r *review.Review) error
+	// Patch is the raw diff, stored in snapshots.
+	Patch string
+	// View restores a saved screen state (cursor, dialogs, editor, ...).
+	View *review.ViewState
+	// SnapshotDir is where snapshots are written (default: next to the
+	// review file).
+	SnapshotDir string
 }
 
 // Result reports what happened during the session.
@@ -36,6 +43,7 @@ type Result struct {
 	Saved     bool
 	Submitted bool
 	SaveErr   error
+	Snapshots []string
 }
 
 // Run starts the viewer and blocks until the user quits.
@@ -134,6 +142,10 @@ type Model struct {
 
 	result Result
 	done   bool
+
+	// restore is a saved view applied once the terminal size is known.
+	restore *review.ViewState
+	profile string
 }
 
 // New builds the model.
@@ -172,6 +184,10 @@ func New(cfg Config) *Model {
 			m.cursor = i
 			break
 		}
+	}
+	if cfg.View != nil {
+		m.applyViewOptions(cfg.View)
+		m.restore = cfg.View
 	}
 	if n := len(m.anchors.Detached); n > 0 {
 		m.setStatus(plural(n, "comment")+" target files outside this diff (C lists them)", false)

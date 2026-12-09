@@ -432,6 +432,7 @@ var helpSections = []struct {
 		{"x", "resolve / reopen the thread"},
 		{"m", "mark file as viewed (folds it)"},
 		{"S", "submit review: confirm all pending comments"},
+		{"E ctrl+x", "save a snapshot: diff + comments + this screen (ctrl+x works anywhere)"},
 	}},
 	{"View", [][2]string{
 		{"z / Z", "fold file / all files"},

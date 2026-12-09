@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -293,5 +294,69 @@ func TestLayoutFitsWidth(t *testing.T) {
 		if w := ansi.StringWidth(line); w > 100 {
 			t.Errorf("line %d is %d wide: %q", i, w, ansi.Strip(line))
 		}
+	}
+}
+
+func TestSnapshotRestoresScreen(t *testing.T) {
+	h := newHarness(t)
+	var saved *review.Review
+	var savedPath string
+	h.m.save = func(p string, r *review.Review) error {
+		// Round-trip through JSON like a real file.
+		data, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		saved, savedPath = &review.Review{}, p
+		return json.Unmarshal(data, saved)
+	}
+	h.m.cfg.Patch = patch
+	h.m.cfg.ReviewPath = "/tmp/x/.rvw/review.json"
+
+	h.keys("c")
+	h.typeText("first comment")
+	h.keys("ctrl+s", "]", "j", "v", "j", "j", "c")
+	h.typeText("half-typed range comment")
+	before := h.m.View().Content
+
+	h.send(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if saved == nil || !strings.HasPrefix(savedPath, "/tmp/x/.rvw/snapshot-") {
+		t.Fatalf("snapshot not saved (path %q)", savedPath)
+	}
+	if saved.Patch != patch || saved.View == nil || saved.View.Editor == nil {
+		t.Fatalf("snapshot incomplete: patch=%d view=%+v", len(saved.Patch), saved.View)
+	}
+	if e := saved.View.Editor; e.Text != "half-typed range comment" || e.Start == nil || e.Mode != "new" {
+		t.Errorf("editor state = %+v", e)
+	}
+
+	files := diff.Parse(saved.Patch)
+	worddiff.AnnotateFiles(files)
+	after := Screen(Config{
+		Files: files, Review: saved, ReviewPath: savedPath, Theme: "auto", Wrap: false,
+		View: saved.View, Now: h.m.now,
+	}, saved.View.Width, saved.View.Height)
+	if after != before {
+		t.Errorf("restored screen differs.\nbefore:\n%s\nafter:\n%s", ansi.Strip(before), ansi.Strip(after))
+	}
+}
+
+func TestSnapshotRestoresDialogs(t *testing.T) {
+	h := newHarness(t)
+	var saved *review.Review
+	h.m.save = func(_ string, r *review.Review) error { c := *r; saved = &c; return nil }
+	h.keys("c")
+	h.typeText("x")
+	h.keys("ctrl+s", "f")
+	h.typeText("main")
+	before := h.m.View().Content
+	h.send(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if saved.View.Overlay != "files" || saved.View.Filter != "main" {
+		t.Fatalf("view = %+v", saved.View)
+	}
+	after := Screen(Config{Files: h.m.files, Review: saved, Theme: "dark", View: saved.View, Now: h.m.now},
+		saved.View.Width, saved.View.Height)
+	if after != before {
+		t.Errorf("restored dialog differs.\nbefore:\n%s\nafter:\n%s", ansi.Strip(before), ansi.Strip(after))
 	}
 }

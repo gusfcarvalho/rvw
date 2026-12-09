@@ -31,7 +31,8 @@ const Instructions = `This is a code review produced with rvw on the output of "
 	`To answer, append a message with "role": "assistant" to the comment's thread (keep the ` +
 	`other fields untouched); rvw shows replies inline next time the reviewer opens the diff. ` +
 	`Comments with "status": "resolved" need no action; "outdated": true means the code no ` +
-	`longer appears in the diff.`
+	`longer appears in the diff. When present, "patch" is the full diff the review was made ` +
+	`on and "view" is the reviewer's screen state (cursor, open dialogs, terminal).`
 
 // Status of the whole review.
 type Status string
@@ -216,6 +217,12 @@ type Review struct {
 	SubmittedAt  *time.Time `json:"submitted_at,omitempty"`
 	ViewedFiles  []string   `json:"viewed_files,omitempty"`
 	Comments     []*Comment `json:"comments"`
+	// Patch is the diff the review was made on. It is set in self-contained
+	// review files (snapshots, exports, reviews of a diff read from stdin);
+	// opening such a file shows this diff instead of running git diff.
+	Patch string `json:"patch,omitempty"`
+	// View is the viewer state saved with a snapshot.
+	View *ViewState `json:"view,omitempty"`
 }
 
 // New creates an empty review.

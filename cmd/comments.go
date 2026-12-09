@@ -15,9 +15,8 @@ func newCommentsCmd() *cobra.Command {
 	var file, format string
 	var clear bool
 	c := &cobra.Command{
-		Use:     "comments",
-		Aliases: []string{"export"},
-		Short:   "Print the saved review (markdown or json), or clear it",
+		Use:   "comments",
+		Short: "Print the saved review (markdown or json), or clear it",
 		Long: `Print the saved review so it can be piped to an LLM or pasted elsewhere:
 
   rvw comments                 # markdown

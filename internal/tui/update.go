@@ -31,6 +31,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.dirtyAll()
 		m.ensureVisible()
+		if v := m.restore; v != nil {
+			m.restore = nil
+			m.restoreView(v)
+		}
+	case tea.ColorProfileMsg:
+		m.profile = msg.Profile.String()
 	case tea.BackgroundColorMsg:
 		if m.themeAuto && !msg.IsDark() {
 			m.r.Theme = render.LightTheme()
@@ -109,6 +115,10 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	key := k.String()
 	if key == "ctrl+c" {
 		m.quit()
+		return nil
+	}
+	if key == "ctrl+x" || (key == "E" && m.editor == nil && m.overlay == ovNone) {
+		m.snapshot()
 		return nil
 	}
 	switch m.overlay {

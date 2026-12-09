@@ -23,6 +23,10 @@ var ownLong = map[string]flagArity{
 	"tab-width":   requiredValue,
 	"stdin":       noValue,
 	"reviewer":    requiredValue,
+	"open":        requiredValue,
+	"export":      requiredValue,
+	"screen":      noValue,
+	"size":        requiredValue,
 	"help":        noValue,
 	"version":     noValue,
 }

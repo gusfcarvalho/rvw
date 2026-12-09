@@ -47,6 +47,9 @@ whole line.
   file and comment pickers, mouse wheel and click, dark and light themes.
 - Non-interactive output when piped (`rvw | less -R`, `rvw --print`) including
   the comment threads.
+- **Self-contained review files.** Snapshot the diff, the comments and the exact
+  screen (`E` or `ctrl+x`), or export diff + comments (`--export`), and reopen
+  them anywhere with `rvw --open`, even after the code changed or outside the repo.
 
 ## Install
 
@@ -85,6 +88,10 @@ rvw's own flags (everything else is passed to `git diff`):
 | `--tab-width <n>` | tab width (default 4) |
 | `--stdin` | read the diff from stdin |
 | `--reviewer <name>` | name on your comments (default `git config user.name`) |
+| `--open <file>` | open a review file with its own diff, comments and saved screen |
+| `--export <file>` | write diff + comments to a self-contained file and exit |
+| `--screen` | print one frame of the viewer (the saved one with `--open`) and exit |
+| `--size WxH` | screen size for `--screen` (default: saved size, terminal, or 120x40) |
 
 Subcommands:
 
@@ -116,11 +123,32 @@ A git ref named `comments` or `version` would collide with these; use
 | `w` | toggle wrapping; `h`/`l` scroll when not wrapping |
 | `f` / `C` | file list / comment list (type to filter) |
 | `S` | submit the review: confirm all pending comments |
+| `E`, `ctrl+x` | save a snapshot: diff + comments + this exact screen (`ctrl+x` works anywhere, even while typing a comment) |
 | `?` | help |
 | `q` | quit (asks if comments are still pending) |
 
 In the comment editor: `ctrl+s` (or `ctrl+enter` / `alt+enter` where the
 terminal supports it) saves, `tab` changes the kind, `esc` cancels.
+
+## Sharing a review
+
+A review file normally holds only comments; the diff comes from `git diff`.
+Self-contained review files also carry the diff (`patch`), so they can be opened
+anywhere and later, exactly as they were:
+
+```sh
+# In the viewer, press E (or ctrl+x, even while typing a comment):
+#   → .rvw/snapshot-20261209-111500.json  (diff + comments + screen state)
+rvw --open .rvw/snapshot-20261209-111500.json            # reopen it, same screen
+rvw --open .rvw/snapshot-20261209-111500.json --screen   # print that screen and exit
+rvw --export review.json main...HEAD                     # diff + comments, no screen state
+rvw --open review.json HEAD                              # its comments, on a live git diff
+```
+
+A snapshot records the cursor, scroll position, folds, selection, an open
+comment editor (with its text) or dialog, the terminal size and theme, and the
+terminal environment (`TERM`, `COLORTERM`, color profile). Changes made after
+opening a file are saved back to it.
 
 ## Working with an LLM
 

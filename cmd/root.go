@@ -34,6 +34,10 @@ type options struct {
 	tabWidth   int
 	stdin      bool
 	reviewer   string
+	open       string
+	export     string
+	screen     bool
+	size       string
 	help       bool
 	version    bool
 }
@@ -51,6 +55,13 @@ with git diff works: rvw main...HEAD, rvw --cached, rvw HEAD~3 -- docs/.
 Output formats rvw does not render (--stat, --name-only, ...) are handed to
 git directly. When stdout is not a terminal (or with --print), the diff is
 printed with highlighting and existing comments instead.
+
+Self-contained review files carry the diff along with the comments, so a
+review can be reopened anywhere, exactly as it was:
+  E (or ctrl+x)            in the viewer: snapshot diff, comments and screen
+  rvw --export r.json      write diff + comments for the current diff
+  rvw --open r.json        reopen one (changes are saved back to it)
+  rvw --open r.json --screen   print the saved screen without a terminal
 
 Keys (press ? in the viewer for the full list):
   j/k ↑/↓  move          c / enter  comment (or reply)    S  submit review
@@ -79,7 +90,7 @@ func newRootCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), version.String())
 				return nil
 			}
-			return run(o, gitArgs)
+			return run(o, gitArgs, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 	f := root.Flags()
@@ -94,6 +105,10 @@ func newRootCmd() *cobra.Command {
 	f.IntVar(&o.tabWidth, "tab-width", 4, "tab width")
 	f.BoolVar(&o.stdin, "stdin", false, "read the diff from stdin instead of running git diff")
 	f.StringVar(&o.reviewer, "reviewer", "", "reviewer name (default: git config user.name)")
+	f.StringVar(&o.open, "open", "", "open a review file (a snapshot or export) with its own diff, comments and saved screen")
+	f.StringVar(&o.export, "export", "", "write a self-contained review file (diff + comments) to this path and exit")
+	f.BoolVar(&o.screen, "screen", false, "print one frame of the viewer (the saved screen with --open) and exit")
+	f.StringVar(&o.size, "size", "", "screen size for --screen, as WIDTHxHEIGHT")
 	f.BoolVarP(&o.help, "help", "h", false, "show help")
 	f.BoolVar(&o.version, "version", false, "show version")
 
@@ -119,7 +134,22 @@ func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e))
 
 func isTerminal(f *os.File) bool { return term.IsTerminal(f.Fd()) }
 
-func run(o *options, gitArgs []string) error {
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && isTerminal(f)
+}
+
+// diffSource is where the diff shown comes from.
+type diffSource int
+
+const (
+	fromGit diffSource = iota
+	fromStdin
+	// fromFile is the diff embedded in a self-contained review file.
+	fromFile
+)
+
+func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	if isPassthrough(gitArgs) {
 		code, err := gitx.Passthrough(gitArgs)
 		if err != nil {
@@ -130,19 +160,44 @@ func run(o *options, gitArgs []string) error {
 		}
 		return nil
 	}
+	if o.open != "" {
+		if o.reviewFile != "" && o.reviewFile != o.open {
+			return errors.New("use either --open or --review-file, not both")
+		}
+		o.reviewFile = o.open
+	}
+	path := reviewPath(o)
+	stored, err := review.Load(path)
+	if err != nil {
+		return err
+	}
+	if o.open != "" && stored == nil {
+		return fmt.Errorf("no review file at %s", path)
+	}
 
-	interactive := !o.print && isTerminal(os.Stdout)
-	readStdin := o.stdin || (len(gitArgs) == 1 && gitArgs[0] == "-") ||
-		(len(gitArgs) == 0 && interactive && !isTerminal(os.Stdin) && stdinIsPipe())
+	interactive := !o.print && !o.screen && o.export == "" && isTerminalWriter(stdout)
+	src := fromGit
+	switch {
+	case o.stdin || (len(gitArgs) == 1 && gitArgs[0] == "-") ||
+		(len(gitArgs) == 0 && interactive && !isTerminal(os.Stdin) && stdinIsPipe()):
+		src = fromStdin
+	case o.reviewFile != "" && stored != nil && stored.Patch != "" && len(gitArgs) == 0:
+		src = fromFile
+	case o.open != "" && len(gitArgs) == 0:
+		// A plain review file: show the same diff it was made on.
+		gitArgs = stored.DiffArgs
+	}
 
 	var patch string
-	var err error
-	if readStdin {
+	switch src {
+	case fromStdin:
 		var data []byte
 		data, err = io.ReadAll(os.Stdin)
 		patch = string(data)
 		gitArgs = nil
-	} else {
+	case fromFile:
+		patch = stored.Patch
+	default:
 		patch, err = gitx.Diff(gitArgs)
 	}
 	if err != nil {
@@ -150,36 +205,48 @@ func run(o *options, gitArgs []string) error {
 	}
 	files := diff.Parse(patch)
 	worddiff.AnnotateFiles(files)
+	rev := prepareReview(o, stored, gitArgs, src, patch)
 
-	rev, path, err := loadReview(o, gitArgs, readStdin)
-	if err != nil {
-		return err
+	cfg := tui.Config{
+		Files:       files,
+		Review:      rev,
+		ReviewPath:  path,
+		Theme:       o.theme,
+		Wrap:        !o.noWrap,
+		Mouse:       !o.noMouse,
+		TabWidth:    o.tabWidth,
+		Title:       rev.DiffCommand,
+		Patch:       patch,
+		SnapshotDir: filepath.Dir(path),
+	}
+	if src == fromFile {
+		cfg.Title += "  · " + filepath.Base(path)
+		cfg.View = rev.View
 	}
 
-	if !interactive {
-		return printDiff(o, files, rev)
+	switch {
+	case o.export != "":
+		return exportReview(o.export, rev, patch, len(files), stderr)
+	case o.screen:
+		return printScreen(o, cfg, stdout)
+	case !interactive:
+		return printDiff(o, files, rev, stdout)
 	}
 	if len(files) == 0 {
-		if len(gitArgs) == 0 && !readStdin {
-			fmt.Fprintln(os.Stderr, "rvw: no unstaged changes (try rvw --cached, rvw HEAD or rvw main...HEAD)")
+		if src == fromGit && len(gitArgs) == 0 {
+			fmt.Fprintln(stderr, "rvw: no unstaged changes (try rvw --cached, rvw HEAD or rvw main...HEAD)")
 		} else {
-			fmt.Fprintln(os.Stderr, "rvw: no changes")
+			fmt.Fprintln(stderr, "rvw: no changes")
 		}
 		return nil
 	}
 
-	res, err := tui.Run(tui.Config{
-		Files:      files,
-		Review:     rev,
-		ReviewPath: path,
-		Theme:      o.theme,
-		Wrap:       !o.noWrap,
-		Mouse:      !o.noMouse,
-		TabWidth:   o.tabWidth,
-		Title:      rev.DiffCommand,
-	})
+	res, err := tui.Run(cfg)
 	if err != nil {
 		return err
+	}
+	for _, s := range res.Snapshots {
+		fmt.Fprintf(stderr, "rvw: snapshot saved → %s (rvw --open %s)\n", relPath(s), relPath(s))
 	}
 	if res.SaveErr != nil {
 		return fmt.Errorf("saving review: %w", res.SaveErr)
@@ -189,11 +256,11 @@ func run(o *options, gitArgs []string) error {
 		pending := len(rev.Pending())
 		switch {
 		case res.Submitted:
-			fmt.Fprintf(os.Stderr, "rvw: review submitted (%s, %d comments) → %s\n", rev.Verdict.Label(), n, rel)
+			fmt.Fprintf(stderr, "rvw: review submitted (%s, %d comments) → %s\n", rev.Verdict.Label(), n, rel)
 		case pending > 0:
-			fmt.Fprintf(os.Stderr, "rvw: %d comments (%d pending, not submitted) saved → %s\n", n, pending, rel)
+			fmt.Fprintf(stderr, "rvw: %d comments (%d pending, not submitted) saved → %s\n", n, pending, rel)
 		default:
-			fmt.Fprintf(os.Stderr, "rvw: %d comments saved → %s\n", n, rel)
+			fmt.Fprintf(stderr, "rvw: %d comments saved → %s\n", n, rel)
 		}
 	}
 	return nil
@@ -230,13 +297,15 @@ func reviewPath(o *options) string {
 	return review.DefaultPath(root)
 }
 
-func loadReview(o *options, gitArgs []string, fromStdin bool) (*review.Review, string, error) {
-	path := reviewPath(o)
-	rev, err := review.Load(path)
-	if err != nil {
-		return nil, "", err
+// prepareReview fills in the metadata of the review being shown. A review
+// opened with its own diff keeps the metadata it was saved with.
+func prepareReview(o *options, rev *review.Review, gitArgs []string, src diffSource, patch string) *review.Review {
+	if src == fromFile {
+		if o.reviewer != "" {
+			rev.Reviewer = o.reviewer
+		}
+		return rev
 	}
-	now := time.Now()
 	reviewer := o.reviewer
 	if reviewer == "" {
 		reviewer = gitx.UserName()
@@ -245,7 +314,7 @@ func loadReview(o *options, gitArgs []string, fromStdin bool) (*review.Review, s
 		reviewer = os.Getenv("USER")
 	}
 	if rev == nil {
-		rev = review.New(reviewer, now)
+		rev = review.New(reviewer, time.Now())
 	}
 	if reviewer != "" {
 		rev.Reviewer = reviewer
@@ -253,14 +322,32 @@ func loadReview(o *options, gitArgs []string, fromStdin bool) (*review.Review, s
 	rev.Repository = gitx.RepoRoot()
 	rev.Branch = gitx.Branch()
 	rev.HeadCommit = gitx.HeadCommit()
-	if fromStdin {
+	rev.View = nil
+	if src == fromStdin {
+		// Keep the diff: it cannot be produced again.
 		rev.DiffArgs = []string{}
 		rev.DiffCommand = "(diff read from stdin)"
+		rev.Patch = patch
 	} else {
 		rev.DiffArgs = append([]string{}, gitArgs...)
 		rev.DiffCommand = shellJoin(append([]string{"git", "diff"}, gitArgs...))
+		rev.Patch = ""
 	}
-	return rev, path, nil
+	return rev
+}
+
+// exportReview writes a self-contained copy of the review: comments plus
+// the diff they were made on.
+func exportReview(path string, rev *review.Review, patch string, files int, stderr io.Writer) error {
+	out := *rev
+	out.Patch = patch
+	out.View = nil
+	if err := review.Save(path, &out); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "rvw: wrote %s (%d files, %d comments); open it with: rvw --open %s\n",
+		relPath(path), files, len(rev.Comments), relPath(path))
+	return nil
 }
 
 func pickTheme(name string, probe bool) render.Theme {
@@ -276,25 +363,34 @@ func pickTheme(name string, probe bool) render.Theme {
 	return render.DarkTheme()
 }
 
-func printDiff(o *options, files []*diff.File, rev *review.Review) error {
+// colorWriter wraps w to apply the --color setting.
+func colorWriter(o *options, w io.Writer) (*colorprofile.Writer, error) {
 	if o.noColor {
 		o.color = "never"
 	}
-	tty := isTerminal(os.Stdout)
-	w := colorprofile.NewWriter(os.Stdout, os.Environ())
+	cw := colorprofile.NewWriter(w, os.Environ())
 	switch o.color {
 	case "never":
-		w.Profile = colorprofile.NoTTY
+		cw.Profile = colorprofile.NoTTY
 	case "always":
 		if p := colorprofile.Env(os.Environ()); p > colorprofile.ASCII {
-			w.Profile = p
+			cw.Profile = p
 		} else {
-			w.Profile = colorprofile.TrueColor
+			cw.Profile = colorprofile.TrueColor
 		}
 	case "auto", "":
 	default:
-		return fmt.Errorf("invalid --color %q (want auto, always or never)", o.color)
+		return nil, fmt.Errorf("invalid --color %q (want auto, always or never)", o.color)
 	}
+	return cw, nil
+}
+
+func printDiff(o *options, files []*diff.File, rev *review.Review, stdout io.Writer) error {
+	w, err := colorWriter(o, stdout)
+	if err != nil {
+		return err
+	}
+	tty := isTerminalWriter(stdout)
 	opts := render.Options{Wrap: !o.noWrap}
 	if tty {
 		if width, _, err := term.GetSize(os.Stdout.Fd()); err == nil {
@@ -303,4 +399,28 @@ func printDiff(o *options, files []*diff.File, rev *review.Review) error {
 	}
 	r := render.New(pickTheme(o.theme, tty && isTerminal(os.Stdin)), o.tabWidth)
 	return r.Print(w, files, review.Index(files, rev.Comments), opts)
+}
+
+// printScreen prints one frame of the viewer: the saved screen of a
+// snapshot, or the initial screen otherwise.
+func printScreen(o *options, cfg tui.Config, stdout io.Writer) error {
+	w, err := colorWriter(o, stdout)
+	if err != nil {
+		return err
+	}
+	width, height := 120, 40
+	switch {
+	case o.size != "":
+		if _, err := fmt.Sscanf(o.size, "%dx%d", &width, &height); err != nil || width < 20 || height < 5 {
+			return fmt.Errorf("invalid --size %q (want WIDTHxHEIGHT, e.g. 120x40)", o.size)
+		}
+	case cfg.View != nil && cfg.View.Width > 0 && cfg.View.Height > 0:
+		width, height = cfg.View.Width, cfg.View.Height
+	case isTerminalWriter(stdout):
+		if tw, th, err := term.GetSize(os.Stdout.Fd()); err == nil {
+			width, height = tw, th
+		}
+	}
+	_, err = fmt.Fprintln(w, tui.Screen(cfg, width, height))
+	return err
 }
