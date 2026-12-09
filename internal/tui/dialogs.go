@@ -246,9 +246,10 @@ func (m *Model) submitView() []string {
 		mark, st := "○ ", render.Style{Fg: t.Dim}
 		if i == s.verdict {
 			mark, st = "● ", render.Style{Fg: t.Accent, Bold: true}
-			if v == review.VerdictRequestChanges {
+			switch v {
+			case review.VerdictRequestChanges:
 				st.Fg = t.DelSign
-			} else if v == review.VerdictApprove {
+			case review.VerdictApprove:
 				st.Fg = t.Ok
 			}
 		}
