@@ -60,10 +60,134 @@ type lineFeatures struct {
 	weight  float32 // sum of the grams' idf weights
 }
 
-// Realign re-lays out the changed blocks of a hunk; see the package notes.
+// Realign re-lays out a hunk; see the package notes.
+//
+// The lines git kept as context inside a hunk are not trusted blindly: in a
+// rewritten document git happily anchors on a lone blank line or "---",
+// which cuts the rewrite into blocks that pair the wrong passages (or none).
+// Only runs of context holding at least two lines with text are kept as
+// fixed points; between them, every old and new line (context included) is
+// aligned again.
 func Realign(h *diff.Hunk) {
 	var out []*diff.Line
 	lines := h.Lines
+	start := 0
+	for i := 0; i < len(lines); {
+		if lines[i].Kind != diff.Context {
+			i++
+			continue
+		}
+		end := i
+		text := 0
+		for end < len(lines) && lines[end].Kind == diff.Context {
+			if hasAlnum(lines[end].Content) {
+				text++
+			}
+			end++
+		}
+		if text >= 2 {
+			out = append(out, realignRegion(lines[start:i])...)
+			out = append(out, lines[i:end]...)
+			start = end
+		}
+		i = end
+	}
+	out = append(out, realignRegion(lines[start:])...)
+	h.Lines = out
+}
+
+// realignRegion aligns the old lines (context and removed) of a stretch of a
+// hunk with its new lines (context and added).
+func realignRegion(lines []*diff.Line) []*diff.Line {
+	var olds, news []*diff.Line
+	removed, added := false, false
+	for _, l := range lines {
+		if l.Kind != diff.Added {
+			olds = append(olds, l)
+		}
+		if l.Kind != diff.Removed {
+			news = append(news, l)
+		}
+		removed = removed || l.Kind == diff.Removed
+		added = added || l.Kind == diff.Added
+	}
+	if !removed || !added {
+		return lines
+	}
+	if !lopsided(lines) || len(olds)*len(news) > maxRealignCells {
+		return realignBlocks(lines)
+	}
+
+	out := make([]*diff.Line, 0, len(lines))
+	asRemoved := func(l *diff.Line) *diff.Line {
+		return &diff.Line{Kind: diff.Removed, Content: l.Content, OldNo: l.OldNo, NoNewline: l.NoNewline, Unrelated: true}
+	}
+	asAdded := func(l *diff.Line) *diff.Line {
+		return &diff.Line{Kind: diff.Added, Content: l.Content, NewNo: l.NewNo, NoNewline: l.NoNewline}
+	}
+	i, j := 0, 0
+	flush := func(toI, toJ int) {
+		for ; i < toI; i++ {
+			out = append(out, asRemoved(olds[i]))
+		}
+		for ; j < toJ; j++ {
+			out = append(out, asAdded(news[j]))
+		}
+	}
+	for _, p := range alignLines(olds, news) {
+		flush(p[0], p[1])
+		o, n := olds[i], news[j]
+		if identical(o, n) {
+			out = append(out, &diff.Line{Kind: diff.Context, Content: n.Content, OldNo: o.OldNo, NewNo: n.NewNo, NoNewline: n.NoNewline})
+		} else {
+			d, a := asRemoved(o), asAdded(n)
+			d.Unrelated = false
+			if len(d.Content)+len(a.Content) <= maxLineBytes {
+				if r := Compare(d.Content, a.Content); r.Similarity >= segmentThreshold {
+					d.Segments, a.Segments = r.Old, r.New
+				}
+			}
+			out = append(out, d, a)
+		}
+		i++
+		j++
+	}
+	flush(len(olds), len(news))
+	return out
+}
+
+// lopsided reports whether git's split of a region looks wrong: several
+// change blocks, at least one of which removes far more lines than it adds
+// (or the reverse). That is the signature of a rewrite cut at stray anchors
+// (old text in one block, its new version in another); when blocks are
+// balanced, git's split is kept.
+func lopsided(lines []*diff.Line) bool {
+	blocks, skewed := 0, false
+	for i := 0; i < len(lines); {
+		if lines[i].Kind == diff.Context {
+			i++
+			continue
+		}
+		dels, adds := 0, 0
+		for ; i < len(lines) && lines[i].Kind != diff.Context; i++ {
+			if lines[i].Kind == diff.Removed {
+				dels++
+			} else {
+				adds++
+			}
+		}
+		blocks++
+		if big := max(dels, adds); big >= 4 && 2*min(dels, adds) < big {
+			skewed = true
+		}
+	}
+	return blocks > 1 && skewed
+}
+
+// realignBlocks realigns each run of changed lines on its own, trusting all
+// of git's context lines (used when a region is too large to align whole).
+func realignBlocks(lines []*diff.Line) []*diff.Line {
+	var out []*diff.Line
 	for i := 0; i < len(lines); {
 		if lines[i].Kind == diff.Context {
 			out = append(out, lines[i])
@@ -80,7 +204,7 @@ func Realign(h *diff.Hunk) {
 		}
 		out = append(out, realignBlock(dels, adds)...)
 	}
-	h.Lines = out
+	return out
 }
 
 func realignBlock(dels, adds []*diff.Line) []*diff.Line {

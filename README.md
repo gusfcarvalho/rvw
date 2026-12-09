@@ -31,7 +31,9 @@ whole line.
   that were rewritten entirely are not cluttered with noise.
 - **Rewrites you can review.** git reports a reworded passage as one block of
   removed lines followed by one block of added lines, so a sentence and its new
-  version can end up a screen apart. rvw re-diffs those blocks: each line is
+  version can end up a screen apart (worse, git often cuts a rewrite at stray
+  blank lines, so old sections face unrelated new ones). rvw re-diffs those
+  passages itself, ignoring isolated blank or `---` anchors: each line is
   shown right above its rewritten version (with word highlights), lines that are
   the same on both sides become context again, and removed text with no
   counterpart in the new text is folded into a single row (`o` to show it).
