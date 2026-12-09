@@ -1,0 +1,372 @@
+// Package review holds review comments and persists them as JSON meant to be
+// read (and answered) by an LLM or any other tool.
+package review
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// SchemaVersion is the version of the JSON document written by rvw.
+const SchemaVersion = 1
+
+// Instructions is embedded in every review file so a reader needs no other
+// documentation to act on it.
+const Instructions = `This is a code review produced with rvw on the output of "diff_command". ` +
+	`Each entry in "comments" targets a file of that diff. "side" is "new" for lines of the ` +
+	`changed file (diff lines starting with "+" or " "), "old" for removed lines (starting ` +
+	`with "-"), or "file" for comments about the whole file. "line" (and "start_line" for ` +
+	`ranges) are 1-based line numbers on that side; "code" holds the exact diff lines the ` +
+	`reviewer selected. "kind" is the reviewer's intent: "issue" must be fixed, "suggestion" ` +
+	`proposes a change, "question" asks for clarification and expects an answer, "nit" is ` +
+	`minor, "comment" is general feedback. "thread" is the conversation, oldest first. ` +
+	`To answer, append a message with "role": "assistant" to the comment's thread (keep the ` +
+	`other fields untouched); rvw shows replies inline next time the reviewer opens the diff. ` +
+	`Comments with "status": "resolved" need no action; "outdated": true means the code no ` +
+	`longer appears in the diff.`
+
+// Status of the whole review.
+type Status string
+
+// Review statuses.
+const (
+	StatusInProgress Status = "in_progress"
+	StatusSubmitted  Status = "submitted"
+)
+
+// Verdict is the reviewer's overall decision on submit.
+type Verdict string
+
+// Review verdicts.
+const (
+	VerdictComment        Verdict = "comment"
+	VerdictApprove        Verdict = "approve"
+	VerdictRequestChanges Verdict = "request_changes"
+)
+
+// Verdicts in the order they are offered when submitting.
+var Verdicts = []Verdict{VerdictComment, VerdictRequestChanges, VerdictApprove}
+
+// Label is a human readable form of the verdict.
+func (v Verdict) Label() string {
+	switch v {
+	case VerdictApprove:
+		return "approve"
+	case VerdictRequestChanges:
+		return "request changes"
+	default:
+		return "comment"
+	}
+}
+
+// Side identifies which version of a file a comment points at.
+type Side string
+
+// Comment sides.
+const (
+	SideOld  Side = "old"
+	SideNew  Side = "new"
+	SideFile Side = "file"
+)
+
+// Kind is the intent of a comment.
+type Kind string
+
+// Comment kinds.
+const (
+	KindComment    Kind = "comment"
+	KindQuestion   Kind = "question"
+	KindIssue      Kind = "issue"
+	KindSuggestion Kind = "suggestion"
+	KindNit        Kind = "nit"
+)
+
+// Kinds in the order the editor cycles through them.
+var Kinds = []Kind{KindComment, KindQuestion, KindIssue, KindSuggestion, KindNit}
+
+// Next returns the kind following k in Kinds.
+func (k Kind) Next() Kind {
+	for i, x := range Kinds {
+		if x == k {
+			return Kinds[(i+1)%len(Kinds)]
+		}
+	}
+	return Kinds[0]
+}
+
+// CommentStatus tracks a comment's lifecycle.
+type CommentStatus string
+
+// Comment statuses.
+const (
+	// CommentPending comments are drafts until the review is submitted.
+	CommentPending   CommentStatus = "pending"
+	CommentSubmitted CommentStatus = "submitted"
+	CommentResolved  CommentStatus = "resolved"
+)
+
+// Roles of thread message authors.
+const (
+	RoleReviewer  = "reviewer"
+	RoleAssistant = "assistant"
+)
+
+// Message is one entry of a comment thread.
+type Message struct {
+	Author    string    `json:"author"`
+	Role      string    `json:"role"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+}
+
+// Comment is a thread anchored to a line (or range, or whole file) of the diff.
+type Comment struct {
+	ID        string        `json:"id"`
+	File      string        `json:"file"`
+	OldFile   string        `json:"old_file,omitempty"`
+	Side      Side          `json:"side"`
+	Line      int           `json:"line,omitempty"`
+	StartSide Side          `json:"start_side,omitempty"`
+	StartLine int           `json:"start_line,omitempty"`
+	Kind      Kind          `json:"kind"`
+	Status    CommentStatus `json:"status"`
+	Outdated  bool          `json:"outdated,omitempty"`
+	Hunk      string        `json:"hunk,omitempty"`
+	// Code holds the selected diff lines, each prefixed with "+", "-" or " ".
+	Code      []string  `json:"code,omitempty"`
+	Thread    []Message `json:"thread"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// IsRange reports whether the comment spans several lines.
+func (c *Comment) IsRange() bool {
+	return c.StartLine != 0 && (c.StartLine != c.Line || c.StartSide != c.Side)
+}
+
+// Location renders the comment target as "path:line" style text.
+func (c *Comment) Location() string {
+	switch {
+	case c.Side == SideFile:
+		return c.File
+	case c.IsRange():
+		return fmt.Sprintf("%s:%s", c.File, c.LineRange())
+	default:
+		return fmt.Sprintf("%s:%d", c.File, c.Line)
+	}
+}
+
+// LineRange renders the commented lines: "42", "40-42", or "-40..+42" when
+// the range starts on removed lines and ends on the new side.
+func (c *Comment) LineRange() string {
+	switch {
+	case !c.IsRange():
+		return fmt.Sprint(c.Line)
+	case c.StartSide == c.Side:
+		return fmt.Sprintf("%d-%d", c.StartLine, c.Line)
+	default:
+		return fmt.Sprintf("%s%d..%s%d", sideSign(c.StartSide), c.StartLine, sideSign(c.Side), c.Line)
+	}
+}
+
+func sideSign(s Side) string {
+	if s == SideOld {
+		return "-"
+	}
+	return "+"
+}
+
+// AnchorText is the content of the last commented line (without prefix).
+func (c *Comment) AnchorText() (string, bool) {
+	if len(c.Code) == 0 {
+		return "", false
+	}
+	l := c.Code[len(c.Code)-1]
+	if l == "" {
+		return "", true
+	}
+	return l[1:], true
+}
+
+// Review is the persisted review document.
+type Review struct {
+	Schema       int        `json:"schema_version"`
+	Tool         string     `json:"tool"`
+	Instructions string     `json:"instructions"`
+	Repository   string     `json:"repository,omitempty"`
+	Branch       string     `json:"branch,omitempty"`
+	HeadCommit   string     `json:"head_commit,omitempty"`
+	DiffArgs     []string   `json:"diff_args"`
+	DiffCommand  string     `json:"diff_command"`
+	Reviewer     string     `json:"reviewer"`
+	Status       Status     `json:"status"`
+	Verdict      Verdict    `json:"verdict,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	SubmittedAt  *time.Time `json:"submitted_at,omitempty"`
+	ViewedFiles  []string   `json:"viewed_files,omitempty"`
+	Comments     []*Comment `json:"comments"`
+}
+
+// New creates an empty review.
+func New(reviewer string, now time.Time) *Review {
+	return &Review{
+		Schema:    SchemaVersion,
+		Tool:      "rvw",
+		Reviewer:  reviewer,
+		Status:    StatusInProgress,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Comments:  []*Comment{},
+	}
+}
+
+// NextID returns an unused comment id ("c1", "c2", ...).
+func (r *Review) NextID() string {
+	n := 0
+	for _, c := range r.Comments {
+		if v, err := strconv.Atoi(strings.TrimPrefix(c.ID, "c")); err == nil && v > n {
+			n = v
+		}
+	}
+	return "c" + strconv.Itoa(n+1)
+}
+
+// Pending returns the comments not yet submitted.
+func (r *Review) Pending() []*Comment {
+	var out []*Comment
+	for _, c := range r.Comments {
+		if c.Status == CommentPending {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Delete removes a comment by id.
+func (r *Review) Delete(id string) {
+	for i, c := range r.Comments {
+		if c.ID == id {
+			r.Comments = append(r.Comments[:i], r.Comments[i+1:]...)
+			return
+		}
+	}
+}
+
+// Touch records a modification, reopening a submitted review when it has
+// pending comments again.
+func (r *Review) Touch(now time.Time) {
+	r.UpdatedAt = now
+	if len(r.Pending()) > 0 {
+		r.Status = StatusInProgress
+	}
+}
+
+// Submit confirms every pending comment and marks the review submitted.
+func (r *Review) Submit(verdict Verdict, summary string, now time.Time) {
+	for _, c := range r.Comments {
+		if c.Status == CommentPending {
+			c.Status = CommentSubmitted
+			c.UpdatedAt = now
+		}
+	}
+	r.Verdict = verdict
+	r.Summary = strings.TrimSpace(summary)
+	r.Status = StatusSubmitted
+	r.SubmittedAt = &now
+	r.UpdatedAt = now
+}
+
+// IsViewed reports whether the reviewer marked the file as viewed.
+func (r *Review) IsViewed(path string) bool {
+	return slices.Contains(r.ViewedFiles, path)
+}
+
+// SetViewed marks or unmarks a file as viewed.
+func (r *Review) SetViewed(path string, viewed bool) {
+	out := r.ViewedFiles[:0]
+	for _, p := range r.ViewedFiles {
+		if p != path {
+			out = append(out, p)
+		}
+	}
+	if viewed {
+		out = append(out, path)
+	}
+	r.ViewedFiles = out
+}
+
+// DefaultPath is where a repository's review is stored by default.
+func DefaultPath(root string) string {
+	return filepath.Join(root, ".rvw", "review.json")
+}
+
+// Load reads a review file. It returns (nil, nil) when the file does not exist.
+func Load(path string) (*Review, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r Review
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if r.Comments == nil {
+		r.Comments = []*Comment{}
+	}
+	return &r, nil
+}
+
+// Save writes the review atomically. When it creates the review directory it
+// also drops a .gitignore in it so review files are not committed by accident.
+func Save(path string, r *Review) error {
+	r.Schema = SchemaVersion
+	r.Tool = "rvw"
+	r.Instructions = Instructions
+	dir := filepath.Dir(path)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if filepath.Base(dir) == ".rvw" {
+			_ = os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o644)
+		}
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(r); err != nil {
+		return err
+	}
+	data := buf.Bytes()
+	tmp, err := os.CreateTemp(dir, ".review-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

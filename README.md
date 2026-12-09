@@ -1,0 +1,184 @@
+# rvw
+
+`rvw` is a drop-in replacement for `git diff` built for **reviewing**. It shows
+the diff in an interactive terminal viewer that underlines the exact words that
+changed, and lets you leave review comments on lines, ranges or whole files.
+Comments are saved as JSON written for an LLM (or any tool) to read, act on and
+reply to.
+
+```
+▾ M  docs/VALIDATION.md                                                       +1 -1  ● 1
+           @@ -12,5 +12,5 @@
+  14     - | every generator spec type | `!has(self.providerConfig) …`, with the kind's inline fields listed | …
+      14 ●+ | every generator spec type | `!has(self.providerConfig) …`, with the kind's inline fields listed; a field
+            with a schema default counts as unset while it equals that default ([VALIDATION.md](./VALIDATION.md) G2) | …
+            ╭─ ● question · pending ───────────────────────────────────────────────────── c1 ─╮
+            │ Gustavo Carvalho · just now                                                     │
+            │ Why does a default count as unset? Feels surprising for users.                   │
+            ├─ claude · 2m ago ───────────────────────────────────────────────────────────────┤
+            │ Defaults are applied before CEL runs, so a field equal to its default is…        │
+            ╰──────────────────────────────────────────── r reply · e edit · d delete · x resolve ─╯
+```
+
+In the terminal, `; a field with a schema default … G2)` is underlined, bold and
+on a stronger green background: only the words that changed are marked, not the
+whole line.
+
+## Features
+
+- **Word-level highlighting.** Removed and added lines are paired by similarity
+  and diffed token by token. Changed words are underlined and emphasised; lines
+  that were rewritten entirely are not cluttered with noise.
+- **Everything `git diff` accepts**: `rvw main...HEAD`, `rvw --cached`,
+  `rvw HEAD~3 -- docs/`, `rvw --no-index a b`, `git diff | rvw`. Output formats
+  rvw does not render (`--stat`, `--name-only`, `--word-diff`, …) go straight to git.
+- **Review comments as threads.** Press `c` on a line, `v` to select a range, or
+  `c` on a file header for a file-level comment. Pick a kind (`comment`,
+  `question`, `issue`, `suggestion`, `nit`), reply, edit, resolve, delete.
+- **Pending → submitted.** Comments are drafts (saved as you go) until you
+  submit the review with `S`, which confirms all of them with a verdict
+  (comment / request changes / approve) and an optional summary.
+- **LLM-ready JSON** in `.rvw/review.json` (git-ignored automatically), with the
+  exact code each comment refers to and built-in instructions for the reader.
+  Replies an LLM appends to a thread show up inline the next time you open rvw.
+- **Comments follow the code.** When lines move, comments move with them; when the
+  code is gone they are shown as *outdated* with the snapshot they were made on.
+- Soft wrapping (or truncation with horizontal scroll), folding, "viewed" files,
+  file and comment pickers, mouse wheel and click, dark and light themes.
+- Non-interactive output when piped (`rvw | less -R`, `rvw --print`) including
+  the comment threads.
+
+## Install
+
+With Go 1.26+:
+
+```sh
+go install github.com/gusfcarvalho/rvw@latest
+```
+
+Or download a binary from the [releases](https://github.com/gusfcarvalho/rvw/releases)
+(Linux, macOS, Windows; amd64 and arm64).
+
+Optionally make it a git subcommand: `git config --global alias.rv '!rvw'`.
+
+## Usage
+
+```sh
+rvw                      # unstaged changes, like git diff
+rvw --cached             # staged changes
+rvw main...HEAD          # a branch against main
+rvw HEAD~1 -- cmd/       # any git diff arguments
+gh pr diff 42 | rvw      # a diff from stdin
+rvw --print | less -R    # non-interactive, colored
+```
+
+rvw's own flags (everything else is passed to `git diff`):
+
+| Flag | Description |
+| --- | --- |
+| `-f, --review-file <path>` | review JSON file (default `<repo>/.rvw/review.json`) |
+| `--print` | print instead of opening the viewer |
+| `--color[=auto\|always\|never]`, `--no-color` | colors when printing |
+| `--theme auto\|dark\|light` | color theme (auto asks the terminal) |
+| `--no-wrap` | start with long lines truncated |
+| `--no-mouse` | disable mouse (keeps native text selection) |
+| `--tab-width <n>` | tab width (default 4) |
+| `--stdin` | read the diff from stdin |
+| `--reviewer <name>` | name on your comments (default `git config user.name`) |
+
+Subcommands:
+
+```sh
+rvw comments                 # print the review as Markdown (paste it to an LLM)
+rvw comments --format json   # print the raw review JSON
+rvw comments --clear         # delete the review file and start over
+rvw version
+```
+
+A git ref named `comments` or `version` would collide with these; use
+`rvw refs/heads/comments` in that case.
+
+### Keys
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `↓`/`↑` | next / previous line |
+| `ctrl+d`/`ctrl+u`, `space`/`b` | half page / page down and up |
+| `g`/`G` | top / bottom |
+| `n`/`p` | next / previous hunk |
+| `]`/`[`, `tab` | next / previous file |
+| `}`/`{` | next / previous comment |
+| `c`, `enter` | comment on the line (replies if it has a thread; on a header: file comment) |
+| `v` | start/stop a range selection; `c` comments on the range |
+| `r` / `e` / `d` / `x` | reply / edit / delete / resolve the thread on the line |
+| `m` | mark the file as viewed (folds it) |
+| `z` / `Z` | fold the file / all files |
+| `w` | toggle wrapping; `h`/`l` scroll when not wrapping |
+| `f` / `C` | file list / comment list (type to filter) |
+| `S` | submit the review: confirm all pending comments |
+| `?` | help |
+| `q` | quit (asks if comments are still pending) |
+
+In the comment editor: `ctrl+s` (or `ctrl+enter` / `alt+enter` where the
+terminal supports it) saves, `tab` changes the kind, `esc` cancels.
+
+## Working with an LLM
+
+After a review, point your assistant at the file:
+
+> Read `.rvw/review.json` and address the review. Answer questions by
+> appending a reply to the comment's thread.
+
+The file explains itself (`instructions`), but in short:
+
+```jsonc
+{
+  "schema_version": 1,
+  "instructions": "…how to read and answer this file…",
+  "diff_command": "git diff main...HEAD",
+  "head_commit": "5ed4c5e…",
+  "status": "submitted",           // or "in_progress" while comments are pending
+  "verdict": "request_changes",    // "comment" | "approve"
+  "summary": "Mostly good; please answer c1.",
+  "comments": [
+    {
+      "id": "c1",
+      "file": "docs/VALIDATION.md",
+      "side": "new",               // "old" for removed lines, "file" for the whole file
+      "line": 14,                  // start_side/start_line are set for ranges
+      "kind": "question",          // comment | question | issue | suggestion | nit
+      "status": "submitted",       // pending | submitted | resolved
+      "hunk": "@@ -12,5 +12,5 @@",
+      "code": ["+| every generator spec type | … G2) | …"],
+      "thread": [
+        {"author": "Gustavo Carvalho", "role": "reviewer", "body": "Why does a default count as unset?", "created_at": "…"},
+        {"author": "claude", "role": "assistant", "body": "Defaults are applied before CEL runs…", "created_at": "…"}
+      ]
+    }
+  ]
+}
+```
+
+Run `rvw` again to read the replies in place, resolve threads (`x`) or answer
+back (`r`).
+
+## Development
+
+```sh
+make build      # bin/rvw
+make test       # go test -race ./...
+make lint       # golangci-lint run
+make snapshot   # goreleaser release --snapshot --clean
+```
+
+CI runs tests on Linux, macOS and Windows, golangci-lint, and a GoReleaser
+snapshot build. Pushing a `v*` tag publishes a GitHub release with binaries for
+Linux, macOS and Windows (amd64/arm64) and checksums:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+## License
+
+[Apache License 2.0](LICENSE)

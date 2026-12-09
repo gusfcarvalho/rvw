@@ -1,0 +1,465 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/gusfcarvalho/rvw/internal/render"
+	"github.com/gusfcarvalho/rvw/internal/review"
+)
+
+// listState drives the file and comment pickers.
+type listState struct {
+	cursor int
+	filter string
+	items  []int
+	offset int
+}
+
+func (m *Model) openList(kind overlay) {
+	if kind == ovComments && len(m.rev.Comments) == 0 {
+		m.setStatus("no comments yet: press c on a line to add one", false)
+		return
+	}
+	m.overlay = kind
+	m.list = listState{}
+	m.filterList()
+	// Preselect the current file / thread.
+	cur := m.curPos()
+	for i, it := range m.list.items {
+		if (kind == ovFiles && it == cur.File) ||
+			(kind == ovComments && m.fileOf(m.rev.Comments[it]) == cur.File) {
+			m.list.cursor = i
+			break
+		}
+	}
+}
+
+func (m *Model) listLabel(kind overlay, i int) string {
+	if kind == ovFiles {
+		return m.files[i].DisplayPath()
+	}
+	c := m.rev.Comments[i]
+	body := ""
+	if len(c.Thread) > 0 {
+		body = c.Thread[0].Body
+	}
+	return c.ID + " " + string(c.Kind) + " " + c.Location() + " " + body
+}
+
+func (m *Model) filterList() {
+	n := len(m.files)
+	if m.overlay == ovComments {
+		n = len(m.rev.Comments)
+	}
+	f := strings.ToLower(m.list.filter)
+	m.list.items = m.list.items[:0]
+	for i := range n {
+		if f == "" || strings.Contains(strings.ToLower(m.listLabel(m.overlay, i)), f) {
+			m.list.items = append(m.list.items, i)
+		}
+	}
+	m.list.cursor = min(m.list.cursor, max(len(m.list.items)-1, 0))
+}
+
+func (m *Model) updateList(k tea.KeyPressMsg) tea.Cmd {
+	l := &m.list
+	switch key := k.String(); key {
+	case "esc", "q":
+		if key == "q" && l.filter != "" {
+			break
+		}
+		m.overlay = ovNone
+		return nil
+	case "up", "ctrl+p", "k":
+		if key != "k" || l.filter == "" {
+			l.cursor = max(l.cursor-1, 0)
+			return nil
+		}
+	case "down", "ctrl+n", "j":
+		if key != "j" || l.filter == "" {
+			l.cursor = min(l.cursor+1, max(len(l.items)-1, 0))
+			return nil
+		}
+	case "backspace":
+		if l.filter != "" {
+			_, size := lastRune(l.filter)
+			l.filter = l.filter[:len(l.filter)-size]
+			m.filterList()
+		}
+		return nil
+	case "enter":
+		if len(l.items) == 0 {
+			return nil
+		}
+		it := l.items[l.cursor]
+		kind := m.overlay
+		m.overlay = ovNone
+		if kind == ovFiles {
+			if m.collapsed[it] {
+				m.collapsed[it] = false
+				m.buildTargets()
+				m.dirty(it)
+			}
+			m.moveTo(m.tindex[review.Position{File: it, Hunk: -1, Line: -1}])
+			m.top = max(m.tFirst[m.cursor], 0)
+			m.clampTop()
+			return nil
+		}
+		m.jumpToComment(m.rev.Comments[it])
+		return nil
+	}
+	if k.Text != "" {
+		l.filter += k.Text
+		m.filterList()
+	}
+	return nil
+}
+
+func lastRune(s string) (rune, int) {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i]&0xc0 != 0x80 {
+			return []rune(s[i:])[0], len(s) - i
+		}
+	}
+	return 0, 1
+}
+
+func (m *Model) jumpToComment(c *review.Comment) {
+	pos, _ := review.Locate(m.files, c)
+	if pos.File < 0 {
+		m.setStatus(c.ID+" is on "+c.File+", which is not part of this diff", false)
+		return
+	}
+	if m.collapsed[pos.File] && !pos.IsHeader() {
+		m.collapsed[pos.File] = false
+		m.buildTargets()
+		m.dirty(pos.File)
+	}
+	if t, ok := m.tindex[pos]; ok {
+		m.moveTo(t)
+	}
+}
+
+// submitState is the review submission dialog.
+type submitState struct {
+	verdict int
+	ta      textarea.Model
+}
+
+func (m *Model) submitWidth() int { return max(min(m.width-6, 90), 40) }
+
+func (m *Model) openSubmit() tea.Cmd {
+	s := &submitState{ta: newTextarea(m.r.Theme, m.submitWidth()-4, "Overall summary (optional)")}
+	s.ta.MinHeight, s.ta.MaxHeight = 3, 6
+	s.ta.SetValue(m.rev.Summary)
+	for i, v := range review.Verdicts {
+		if v == m.rev.Verdict {
+			s.verdict = i
+		}
+	}
+	if m.rev.Verdict == "" {
+		for _, c := range m.rev.Pending() {
+			if c.Kind == review.KindIssue {
+				s.verdict = 1 // request changes
+			}
+		}
+	}
+	m.submit = s
+	m.overlay = ovSubmit
+	return s.ta.Focus()
+}
+
+func (m *Model) updateSubmit(k tea.KeyPressMsg) tea.Cmd {
+	s := m.submit
+	switch k.String() {
+	case "esc":
+		m.overlay, m.submit = ovNone, nil
+		return nil
+	case "tab":
+		s.verdict = (s.verdict + 1) % len(review.Verdicts)
+		return nil
+	case "shift+tab":
+		s.verdict = (s.verdict + len(review.Verdicts) - 1) % len(review.Verdicts)
+		return nil
+	case "ctrl+s", "ctrl+enter", "alt+enter":
+		pending := len(m.rev.Pending())
+		m.rev.Submit(review.Verdicts[s.verdict], s.ta.Value(), m.now())
+		m.persist()
+		if m.result.SaveErr != nil {
+			return nil
+		}
+		m.result.Submitted = true
+		m.overlay, m.submit = ovNone, nil
+		m.setStatus(fmt.Sprintf("review submitted: %d comments confirmed", pending), false)
+		m.dirtyAll()
+		m.quit()
+		return nil
+	}
+	var cmd tea.Cmd
+	s.ta, cmd = s.ta.Update(k)
+	return cmd
+}
+
+// panelSpans is shorthand for a line of spans in a dialog.
+func span(text string, s render.Style) render.Span { return render.Span{Text: text, Style: s} }
+
+func (m *Model) submitView() []string {
+	t := m.r.Theme
+	s := m.submit
+	b := m.r.NewPanel(m.submitWidth(), t.Accent, t.Accent, true)
+	b.Top([]render.Span{span("Submit review", render.Style{Fg: t.Accent, Bold: true})}, nil)
+	pending := m.rev.Pending()
+	if len(pending) > 0 {
+		b.Spans(
+			span(plural(len(m.rev.Comments), "comment"), render.Style{Bold: true}),
+			span(fmt.Sprintf(" · %d pending will be confirmed", len(pending)), render.Style{Fg: t.Pending}),
+		)
+	} else {
+		b.Spans(span(plural(len(m.rev.Comments), "comment"), render.Style{Bold: true}),
+			span(" · nothing pending: this updates the verdict and summary", render.Style{Fg: t.Dim}))
+	}
+	const maxShown = 8
+	for i, c := range pending {
+		if i == maxShown {
+			b.Spans(span(fmt.Sprintf("  … and %d more", len(pending)-maxShown), render.Style{Fg: t.Dim}))
+			break
+		}
+		body := ""
+		if len(c.Thread) > 0 {
+			body = firstLine(c.Thread[len(c.Thread)-1].Body)
+		}
+		b.Spans(
+			span("  "+c.ID+" ", render.Style{Fg: t.Dim}),
+			span(fmt.Sprintf("%-10s ", c.Kind), render.Style{Fg: t.KindColor(c.Kind), Bold: true}),
+			span(c.Location()+"  ", render.Style{Fg: t.Accent}),
+			span(body, render.Style{}),
+		)
+	}
+	b.Blank()
+	spans := []render.Span{span("Verdict  ", render.Style{Bold: true})}
+	for i, v := range review.Verdicts {
+		mark, st := "○ ", render.Style{Fg: t.Dim}
+		if i == s.verdict {
+			mark, st = "● ", render.Style{Fg: t.Accent, Bold: true}
+			if v == review.VerdictRequestChanges {
+				st.Fg = t.DelSign
+			} else if v == review.VerdictApprove {
+				st.Fg = t.Ok
+			}
+		}
+		spans = append(spans, span(mark+v.Label()+"   ", st))
+	}
+	b.Spans(spans...)
+	b.Blank()
+	b.Spans(span("Summary", render.Style{Bold: true}), span(" (optional)", render.Style{Fg: t.Dim}))
+	for _, l := range strings.Split(s.ta.View(), "\n") {
+		l = ansi.Truncate(l, b.Inner(), "")
+		b.Raw(l, ansi.StringWidth(l))
+	}
+	b.Bottom([]render.Span{span("tab verdict · ctrl+s submit & quit · esc cancel", render.Style{Fg: t.Dim})})
+	return b.Rows()
+}
+
+func (m *Model) quitView() []string {
+	t := m.r.Theme
+	b := m.r.NewPanel(min(m.width-4, 64), t.Pending, t.Pending, true)
+	n := len(m.rev.Pending())
+	b.Top([]render.Span{span("Unsubmitted comments", render.Style{Fg: t.Pending, Bold: true})}, nil)
+	b.Text(fmt.Sprintf("%s not submitted yet. They are saved as drafts in %s.", plural(n, "comment is"), m.cfg.ReviewPath), render.Style{})
+	b.Blank()
+	b.Spans(span("s", render.Style{Fg: t.Accent, Bold: true}), span(" submit now   ", render.Style{}),
+		span("q", render.Style{Fg: t.Accent, Bold: true}), span(" quit, keep drafts   ", render.Style{}),
+		span("esc", render.Style{Fg: t.Accent, Bold: true}), span(" back", render.Style{}))
+	b.Bottom(nil)
+	return b.Rows()
+}
+
+func (m *Model) deleteView() []string {
+	t := m.r.Theme
+	c := m.pendingDelete
+	b := m.r.NewPanel(min(m.width-4, 64), t.DelSign, t.DelSign, true)
+	b.Top([]render.Span{span("Delete thread "+c.ID+"?", render.Style{Fg: t.DelSign, Bold: true})}, nil)
+	if len(c.Thread) > 0 {
+		b.Text(firstLine(c.Thread[0].Body), render.Style{Fg: t.Dim, Italic: true})
+	}
+	b.Text(plural(len(c.Thread), "message")+" will be removed.", render.Style{})
+	b.Blank()
+	b.Spans(span("y", render.Style{Fg: t.Accent, Bold: true}), span(" delete   ", render.Style{}),
+		span("n", render.Style{Fg: t.Accent, Bold: true}), span(" keep", render.Style{}))
+	b.Bottom(nil)
+	return b.Rows()
+}
+
+func (m *Model) listView() []string {
+	t := m.r.Theme
+	l := &m.list
+	w := max(min(m.width-6, 110), 40)
+	b := m.r.NewPanel(w, t.Accent, t.Accent, true)
+	title := "Files"
+	total := len(m.files)
+	if m.overlay == ovComments {
+		title, total = "Comments", len(m.rev.Comments)
+	}
+	b.Top([]render.Span{span(fmt.Sprintf("%s (%d)", title, total), render.Style{Fg: t.Accent, Bold: true})}, nil)
+	filter := l.filter
+	if filter == "" {
+		filter = "type to filter"
+	}
+	b.Spans(span("/ ", render.Style{Fg: t.Accent}), span(filter, render.Style{Fg: t.Dim}))
+
+	height := max(min(len(l.items), m.height-8), 1)
+	if l.cursor < l.offset {
+		l.offset = l.cursor
+	}
+	if l.cursor >= l.offset+height {
+		l.offset = l.cursor - height + 1
+	}
+	l.offset = max(min(l.offset, len(l.items)-height), 0)
+	if len(l.items) == 0 {
+		b.Spans(span("no matches", render.Style{Fg: t.Dim, Italic: true}))
+	}
+	for i := l.offset; i < min(l.offset+height, len(l.items)); i++ {
+		it := l.items[i]
+		var spans []render.Span
+		if i == l.cursor {
+			spans = append(spans, span("▌", render.Style{Fg: t.Accent, Bold: true}))
+		} else {
+			spans = append(spans, span(" ", render.Style{}))
+		}
+		if m.overlay == ovFiles {
+			spans = append(spans, m.fileItem(it, b.Inner()-1)...)
+		} else {
+			spans = append(spans, m.commentItem(it)...)
+		}
+		if i == l.cursor {
+			for j := range spans {
+				spans[j].Style.Bg = t.CtxCursorBg
+			}
+		}
+		b.Spans(spans...)
+	}
+	b.Bottom([]render.Span{span("↑/↓ move · enter go · esc close", render.Style{Fg: t.Dim})})
+	return b.Rows()
+}
+
+func (m *Model) fileItem(fi, width int) []render.Span {
+	t := m.r.Theme
+	f := m.files[fi]
+	threads, pending := m.anchors.FileThreads(fi)
+	right := fmt.Sprintf(" +%d -%d", f.Added, f.Removed)
+	if threads > 0 {
+		right += fmt.Sprintf("  ● %d", threads)
+	}
+	if m.rev.IsViewed(f.Path()) {
+		right += "  ✓"
+	}
+	right += " "
+	status := string(f.Status)
+	p := ansi.Truncate(f.DisplayPath(), max(width-len(status)-2-ansi.StringWidth(right), 4), "…")
+	pad := max(width-len(status)-2-ansi.StringWidth(p)-ansi.StringWidth(right), 0)
+	countColor := t.Dim
+	if pending > 0 {
+		countColor = t.Pending
+	}
+	return []render.Span{
+		span(status+" ", render.Style{Fg: t.Pending, Bold: true}),
+		span(" "+p+strings.Repeat(" ", pad), render.Style{}),
+		span(right, render.Style{Fg: countColor}),
+	}
+}
+
+func (m *Model) commentItem(ci int) []render.Span {
+	t := m.r.Theme
+	c := m.rev.Comments[ci]
+	body := ""
+	if len(c.Thread) > 0 {
+		body = firstLine(c.Thread[0].Body)
+	}
+	status := string(c.Status)
+	statusColor := t.Ok
+	if c.Status == review.CommentPending {
+		statusColor = t.Pending
+	}
+	if c.Outdated {
+		status += ",outdated"
+		statusColor = t.Warning
+	}
+	if m.fileOf(c) < 0 {
+		status = "not in diff"
+		statusColor = t.Dim
+	}
+	replies := ""
+	if n := len(c.Thread) - 1; n > 0 {
+		replies = fmt.Sprintf(" (+%d)", n)
+	}
+	return []render.Span{
+		span(fmt.Sprintf("%-4s", c.ID), render.Style{Fg: t.Dim}),
+		span(fmt.Sprintf(" %-10s", c.Kind), render.Style{Fg: t.KindColor(c.Kind), Bold: true}),
+		span(fmt.Sprintf(" %-18s", status), render.Style{Fg: statusColor}),
+		span(" "+c.Location(), render.Style{Fg: t.Accent}),
+		span(replies+"  ", render.Style{Fg: t.Dim}),
+		span(body, render.Style{}),
+	}
+}
+
+var helpSections = []struct {
+	title string
+	keys  [][2]string
+}{
+	{"Navigate", [][2]string{
+		{"j/k ↓/↑", "next / previous line"},
+		{"ctrl+d/u", "half page down / up"},
+		{"space/b", "page down / up"},
+		{"g/G", "top / bottom"},
+		{"n/p", "next / previous hunk"},
+		{"]/[ tab", "next / previous file"},
+		{"}/{", "next / previous comment"},
+		{"f", "file list"},
+		{"C", "all comments"},
+	}},
+	{"Review", [][2]string{
+		{"c enter", "comment on line (replies when a thread exists; on a file header: file comment)"},
+		{"v", "start/stop a range selection, then c to comment on it"},
+		{"r", "reply to the thread on this line"},
+		{"e", "edit your last message in the thread"},
+		{"d", "delete the thread"},
+		{"x", "resolve / reopen the thread"},
+		{"m", "mark file as viewed (folds it)"},
+		{"S", "submit review: confirm all pending comments"},
+	}},
+	{"View", [][2]string{
+		{"z / Z", "fold file / all files"},
+		{"w", "toggle line wrapping"},
+		{"h/l", "scroll horizontally (no wrap)"},
+		{"q", "quit (comments are saved as you go)"},
+	}},
+	{"Editor", [][2]string{
+		{"ctrl+s", "save comment (also ctrl+enter / alt+enter)"},
+		{"tab", "change comment kind"},
+		{"esc", "cancel"},
+	}},
+}
+
+func (m *Model) helpView() []string {
+	t := m.r.Theme
+	b := m.r.NewPanel(max(min(m.width-6, 86), 40), t.Accent, t.Accent, true)
+	b.Top([]render.Span{span("rvw keys", render.Style{Fg: t.Accent, Bold: true})}, nil)
+	for i, s := range helpSections {
+		if i > 0 {
+			b.Blank()
+		}
+		b.Spans(span(s.title, render.Style{Bold: true, Fg: t.Accent}))
+		for _, k := range s.keys {
+			b.Spans(span(fmt.Sprintf("  %-10s", k[0]), render.Style{Fg: t.Pending, Bold: true}), span(k[1], render.Style{}))
+		}
+	}
+	b.Blank()
+	b.Text("Comments are saved to "+m.cfg.ReviewPath+" as you type them, as pending drafts. Submitting confirms them.", render.Style{Fg: t.Dim})
+	b.Bottom([]render.Span{span("any key closes", render.Style{Fg: t.Dim})})
+	return b.Rows()
+}

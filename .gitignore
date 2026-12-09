@@ -1,0 +1,6 @@
+/bin/
+/dist/
+/rvw
+/rvw.exe
+*.test
+*.out

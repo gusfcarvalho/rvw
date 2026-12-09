@@ -1,0 +1,86 @@
+package render
+
+import (
+	"io"
+	"time"
+
+	"github.com/gusfcarvalho/rvw/internal/diff"
+	"github.com/gusfcarvalho/rvw/internal/review"
+)
+
+// Print writes the whole diff, with review threads inline, to w.
+func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors, o Options) error {
+	now := time.Now()
+	emit := func(rows ...string) error {
+		for _, row := range rows {
+			if _, err := io.WriteString(w, row+"\n"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	threads := func(pos review.Position, indent int) error {
+		for _, c := range anchors.At[pos] {
+			if err := emit(r.Thread(ThreadView{Comment: c, Now: now}, indent, o)...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for fi, f := range files {
+		numW := NumWidth(f)
+		gw := GutterWidth(numW)
+		th, pending := anchors.FileThreads(fi)
+		if err := emit(r.FileHeader(FileHeaderView{File: f, Threads: th, Pending: pending}, o)); err != nil {
+			return err
+		}
+		if err := threads(review.Position{File: fi, Hunk: -1, Line: -1}, gw); err != nil {
+			return err
+		}
+		for _, note := range FileNotes(f) {
+			if err := emit(r.Note(note, numW, o)); err != nil {
+				return err
+			}
+		}
+		for hi, h := range f.Hunks {
+			if err := emit(r.HunkHeader(h, numW, o)); err != nil {
+				return err
+			}
+			for li, l := range h.Lines {
+				pos := review.Position{File: fi, Hunk: hi, Line: li}
+				lv := LineView{Line: l, NumWidth: numW}
+				if cs := anchors.At[pos]; len(cs) > 0 {
+					lv.Thread = r.Theme.KindColor(cs[0].Kind)
+				}
+				if err := emit(r.Line(lv, o)...); err != nil {
+					return err
+				}
+				if err := threads(pos, gw); err != nil {
+					return err
+				}
+			}
+		}
+		if err := emit(""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FileNotes describes changes that have no hunks to show.
+func FileNotes(f *diff.File) []string {
+	var notes []string
+	switch {
+	case f.Binary:
+		notes = append(notes, "binary file changed")
+	case len(f.Hunks) == 0 && f.Status == diff.StatusRenamed:
+		notes = append(notes, "file renamed without changes")
+	case len(f.Hunks) == 0 && f.Status == diff.StatusAdded:
+		notes = append(notes, "empty file added")
+	case len(f.Hunks) == 0 && f.Status == diff.StatusDeleted:
+		notes = append(notes, "empty file deleted")
+	case len(f.Hunks) == 0 && f.OldMode != f.NewMode:
+		notes = append(notes, "file mode changed")
+	}
+	return notes
+}

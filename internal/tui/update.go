@@ -1,0 +1,386 @@
+package tui
+
+import (
+	"fmt"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/gusfcarvalho/rvw/internal/render"
+	"github.com/gusfcarvalho/rvw/internal/review"
+)
+
+// Init implements tea.Model.
+func (m *Model) Init() tea.Cmd {
+	if m.themeAuto {
+		return tea.RequestBackgroundColor
+	}
+	return nil
+}
+
+// Update implements tea.Model.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		if m.editor != nil {
+			m.editor.ta.SetWidth(m.editorWidth(m.editor.indent))
+		}
+		if m.submit != nil {
+			m.submit.ta.SetWidth(m.submitWidth() - 4)
+		}
+		m.dirtyAll()
+		m.ensureVisible()
+	case tea.BackgroundColorMsg:
+		if m.themeAuto && !msg.IsDark() {
+			m.r.Theme = render.LightTheme()
+			m.dirtyAll()
+		}
+	case tea.KeyPressMsg:
+		cmd = m.handleKey(msg)
+	case tea.PasteMsg:
+		switch {
+		case m.editor != nil && m.overlay == ovNone:
+			cmd = m.updateEditor(msg)
+		case m.overlay == ovSubmit:
+			m.submit.ta, cmd = m.submit.ta.Update(msg)
+		}
+	case tea.MouseWheelMsg:
+		if m.overlay == ovNone {
+			switch msg.Mouse().Button {
+			case tea.MouseWheelUp:
+				m.scroll(-3)
+			case tea.MouseWheelDown:
+				m.scroll(3)
+			}
+		}
+	case tea.MouseClickMsg:
+		if m.overlay == ovNone && m.editor == nil && msg.Mouse().Button == tea.MouseLeft {
+			if y := msg.Mouse().Y; y >= 1 && y <= m.viewHeight() {
+				if t := m.targetAtRow(m.top+y-1, -1); t >= 0 {
+					m.moveTo(t)
+				}
+			}
+		}
+	default:
+		switch {
+		case m.editor != nil:
+			cmd = m.updateEditor(msg)
+		case m.overlay == ovSubmit:
+			m.submit.ta, cmd = m.submit.ta.Update(msg)
+		}
+	}
+	if m.needLayout {
+		m.layout()
+	}
+	if m.quitting() {
+		return m, tea.Quit
+	}
+	return m, cmd
+}
+
+func (m *Model) quitting() bool { return m.done }
+
+func (m *Model) quit() { m.done = true }
+
+// scroll moves the viewport, dragging the cursor along when it leaves it.
+func (m *Model) scroll(delta int) {
+	m.top += delta
+	m.clampTop()
+	vh := m.viewHeight()
+	if m.cursor >= len(m.tFirst) || m.editor != nil {
+		return
+	}
+	if m.tFirst[m.cursor] < m.top {
+		if t := m.targetAtRow(m.top, 1); t >= 0 {
+			m.cursor = t
+		}
+	} else if m.tFirst[m.cursor] >= m.top+vh {
+		if t := m.targetAtRow(m.top+vh-1, -1); t >= 0 {
+			m.cursor = t
+		}
+	}
+	if m.selStart >= 0 && m.targets[m.cursor].File != m.targets[m.selStart].File {
+		m.selStart = -1
+	}
+}
+
+func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
+	key := k.String()
+	if key == "ctrl+c" {
+		m.quit()
+		return nil
+	}
+	switch m.overlay {
+	case ovHelp:
+		m.overlay = ovNone
+		return nil
+	case ovFiles, ovComments:
+		return m.updateList(k)
+	case ovSubmit:
+		return m.updateSubmit(k)
+	case ovQuit:
+		switch key {
+		case "s", "S":
+			m.overlay = ovNone
+			return m.openSubmit()
+		case "q", "y", "enter":
+			m.quit()
+		case "esc", "n":
+			m.overlay = ovNone
+		}
+		return nil
+	case ovDelete:
+		switch key {
+		case "y", "enter":
+			c := m.pendingDelete
+			fi := m.fileOf(c)
+			m.rev.Delete(c.ID)
+			m.reindex(fi)
+			m.persist()
+			m.setStatus("deleted "+c.ID, false)
+			fallthrough
+		case "n", "esc":
+			m.overlay, m.pendingDelete = ovNone, nil
+		}
+		return nil
+	}
+	if m.editor != nil {
+		return m.updateEditor(k)
+	}
+	if m.width == 0 || len(m.tFirst) != len(m.targets) {
+		return nil // not laid out yet
+	}
+
+	m.setStatus("", false)
+	vh := m.viewHeight()
+	switch key {
+	case "q":
+		if n := len(m.rev.Pending()); n > 0 {
+			m.overlay = ovQuit
+			return nil
+		}
+		m.quit()
+	case "esc":
+		if m.selStart >= 0 {
+			m.selStart = -1
+		}
+	case "?":
+		m.overlay = ovHelp
+	case "j", "down":
+		m.moveTo(m.cursor + 1)
+	case "k", "up":
+		m.moveTo(m.cursor - 1)
+	case "ctrl+d", "pgdown", "space", "ctrl+f":
+		step := vh / 2
+		if key != "ctrl+d" {
+			step = vh - 2
+		}
+		m.page(step)
+	case "ctrl+u", "pgup", "b", "ctrl+b":
+		step := vh / 2
+		if key != "ctrl+u" {
+			step = vh - 2
+		}
+		m.page(-step)
+	case "g", "home":
+		m.moveTo(0)
+	case "G", "end":
+		m.moveTo(len(m.targets) - 1)
+	case "n":
+		m.jump(+1, func(p review.Position) bool { return p.Line == 0 })
+	case "p", "N":
+		m.jumpHunkBack()
+	case "]", "tab":
+		m.jump(+1, review.Position.IsHeader)
+	case "[", "shift+tab":
+		m.jump(-1, review.Position.IsHeader)
+	case "}":
+		m.jump(+1, func(p review.Position) bool { return len(m.threadsAt(p)) > 0 })
+	case "{":
+		m.jump(-1, func(p review.Position) bool { return len(m.threadsAt(p)) > 0 })
+	case "h", "left":
+		if !m.wrap && m.xoff > 0 {
+			m.xoff = max(m.xoff-8, 0)
+			m.dirtyAll()
+		}
+	case "l", "right":
+		if !m.wrap {
+			m.xoff += 8
+			m.dirtyAll()
+		}
+	case "w":
+		m.wrap = !m.wrap
+		m.xoff = 0
+		m.dirtyAll()
+		m.ensureVisible()
+		m.setStatus(map[bool]string{true: "wrapping long lines", false: "truncating long lines (h/l to scroll)"}[m.wrap], false)
+	case "v", "V":
+		switch {
+		case m.selStart >= 0:
+			m.selStart = -1
+		case m.curPos().IsHeader():
+			m.setStatus("move to a diff line to start a selection", false)
+		default:
+			m.selStart = m.cursor
+			m.setStatus("selecting: move to extend, c to comment on the range, esc to cancel", false)
+		}
+	case "c", "enter":
+		if key == "enter" && m.curPos().IsHeader() && m.selStart < 0 {
+			m.toggleFold(m.curPos().File)
+			return nil
+		}
+		if m.selStart < 0 {
+			if c := m.lastThreadAt(m.curPos()); c != nil {
+				return m.openEditor(edReply, c, 0)
+			}
+		}
+		return m.openEditor(edNew, nil, 0)
+	case "C":
+		m.openList(ovComments)
+	case "r":
+		if c := m.lastThreadAt(m.curPos()); c != nil {
+			return m.openEditor(edReply, c, 0)
+		}
+		m.setStatus("no thread on this line: c starts one", false)
+	case "e":
+		c := m.lastThreadAt(m.curPos())
+		if c == nil {
+			m.setStatus("no thread on this line", false)
+			return nil
+		}
+		for i := len(c.Thread) - 1; i >= 0; i-- {
+			if c.Thread[i].Role != review.RoleAssistant {
+				return m.openEditor(edEdit, c, i)
+			}
+		}
+		m.setStatus("nothing of yours to edit in "+c.ID, false)
+	case "d":
+		if c := m.lastThreadAt(m.curPos()); c != nil {
+			m.pendingDelete, m.overlay = c, ovDelete
+		} else {
+			m.setStatus("no thread on this line", false)
+		}
+	case "x":
+		c := m.lastThreadAt(m.curPos())
+		if c == nil {
+			m.setStatus("no thread on this line", false)
+			return nil
+		}
+		if c.Status == review.CommentResolved {
+			c.Status = review.CommentPending
+			m.setStatus(c.ID+" reopened", false)
+		} else {
+			c.Status = review.CommentResolved
+			m.setStatus(c.ID+" resolved", false)
+		}
+		c.UpdatedAt = m.now()
+		m.reindex(m.fileOf(c))
+		m.persist()
+	case "z":
+		m.toggleFold(m.curPos().File)
+	case "Z":
+		m.toggleFoldAll()
+	case "m":
+		m.toggleViewed()
+	case "f":
+		m.openList(ovFiles)
+	case "S":
+		return m.openSubmit()
+	}
+	return nil
+}
+
+func (m *Model) page(rows int) {
+	if len(m.targets) == 0 {
+		return
+	}
+	cur := m.tFirst[m.cursor]
+	m.top += rows
+	m.clampTop()
+	dir := 1
+	if rows < 0 {
+		dir = -1
+	}
+	if t := m.targetAtRow(cur+rows, dir); t >= 0 {
+		m.cursor = t
+	} else if rows > 0 {
+		m.cursor = len(m.targets) - 1
+	} else {
+		m.cursor = 0
+	}
+	if m.selStart >= 0 && m.targets[m.cursor].File != m.targets[m.selStart].File {
+		m.selStart = -1
+	}
+	m.ensureVisible()
+}
+
+// jump moves to the next (dir=+1) or previous (dir=-1) target matching ok.
+func (m *Model) jump(dir int, ok func(review.Position) bool) bool {
+	for t := m.cursor + dir; t >= 0 && t < len(m.targets); t += dir {
+		if ok(m.targets[t]) {
+			m.moveTo(t)
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) jumpHunkBack() {
+	cur := m.curPos()
+	for t := m.cursor - 1; t >= 0; t-- {
+		p := m.targets[t]
+		if p.Line == 0 && (p.File != cur.File || p.Hunk != cur.Hunk) {
+			m.moveTo(t)
+			return
+		}
+	}
+}
+
+func (m *Model) toggleFold(fi int) {
+	if fi < 0 {
+		return
+	}
+	m.collapsed[fi] = !m.collapsed[fi]
+	m.buildTargets()
+	m.dirty(fi)
+	m.ensureVisible()
+}
+
+func (m *Model) toggleFoldAll() {
+	fold := false
+	for _, c := range m.collapsed {
+		if !c {
+			fold = true
+			break
+		}
+	}
+	for i := range m.collapsed {
+		m.collapsed[i] = fold
+	}
+	m.buildTargets()
+	m.dirtyAll()
+	m.ensureVisible()
+}
+
+func (m *Model) toggleViewed() {
+	fi := m.curPos().File
+	if fi < 0 {
+		return
+	}
+	f := m.files[fi]
+	viewed := !m.rev.IsViewed(f.Path())
+	m.rev.SetViewed(f.Path(), viewed)
+	m.collapsed[fi] = viewed
+	m.buildTargets()
+	m.dirty(fi)
+	m.persist()
+	if viewed {
+		m.setStatus(fmt.Sprintf("%s marked as viewed", f.Path()), false)
+		if !m.jump(+1, review.Position.IsHeader) {
+			m.ensureVisible()
+		}
+	} else {
+		m.ensureVisible()
+	}
+}
