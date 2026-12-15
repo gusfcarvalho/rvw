@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/gusfcarvalho/rvw/internal/diff"
+	"github.com/gusfcarvalho/rvw/internal/pretty"
 	"github.com/gusfcarvalho/rvw/internal/review"
 	"github.com/gusfcarvalho/rvw/internal/worddiff"
 )
@@ -27,9 +28,10 @@ type replyView struct {
 }
 
 type change struct {
-	path string
-	hunk *diff.Hunk
-	raw  string
+	path   string
+	hunk   *diff.Hunk
+	format pretty.File
+	raw    string
 }
 
 func (m *Model) openSummary(c *review.Comment) {
@@ -79,7 +81,7 @@ func (d *replyView) selectReply(c *review.Comment, index int) {
 		for _, f := range files {
 			for _, h := range f.Hunks {
 				worddiff.AnnotateHunk(h)
-				d.changes = append(d.changes, change{path: f.DisplayPath(), hunk: h})
+				d.changes = append(d.changes, change{path: f.DisplayPath(), hunk: h, format: pretty.Format(&diff.File{NewPath: f.Path(), Hunks: []*diff.Hunk{h}}, nil)})
 			}
 		}
 	}

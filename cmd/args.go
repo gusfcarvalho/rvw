@@ -19,6 +19,7 @@ var ownLong = map[string]flagArity{
 	"no-color":     noValue,
 	"theme":        requiredValue,
 	"no-mouse":     noValue,
+	"no-pretty":    noValue,
 	"no-wrap":      noValue,
 	"no-untracked": noValue,
 	"tab-width":    requiredValue,

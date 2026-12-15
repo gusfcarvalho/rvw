@@ -47,6 +47,8 @@ func (m *Model) View() tea.View {
 		box = m.submitView()
 	case ovQuit:
 		box = m.quitView()
+	case ovStage:
+		box = m.stageView()
 	case ovDelete:
 		box = m.deleteView()
 	}
@@ -142,7 +144,7 @@ func (m *Model) renderTarget(p review.Position, hl render.Highlight) []string {
 	if p.IsHeader() {
 		threads, pending := m.anchors.FileThreads(p.File)
 		return []string{m.r.FileHeader(render.FileHeaderView{
-			File: f, Collapsed: m.collapsed[p.File], Viewed: m.rev.IsViewed(f.Path()),
+			File: f, Staged: m.staged[p.File], Collapsed: m.collapsed[p.File], Viewed: m.rev.IsViewed(f.Path()),
 			Focused: true, Threads: threads, Pending: pending,
 		}, m.opts())}
 	}
@@ -150,7 +152,8 @@ func (m *Model) renderTarget(p review.Position, hl render.Highlight) []string {
 		h := f.Hunks[p.Hunk]
 		return []string{m.r.Fold(render.FoldView{Lines: h.Lines[p.Line:end], NumWidth: render.NumWidth(f), Highlight: hl}, m.opts())}
 	}
-	lv := render.LineView{Line: m.lineAt(p), NumWidth: render.NumWidth(f), Highlight: hl}
+	lv := render.LineView{Line: m.lineAt(p), NumWidth: render.NumWidth(f), Highlight: hl, Format: m.format(p.File)[m.lineAt(p)]}
+	lv.Block, lv.WithSource = m.preview(p)
 	if cs := m.anchors.At[p]; len(cs) > 0 {
 		lv.Thread = m.r.Theme.KindColor(cs[0].Kind)
 	}
@@ -272,12 +275,20 @@ func (m *Model) statusBar() string {
 		key("⇧↑↓", "extend")
 		key("esc", "cancel")
 	default:
+		if m.cfg.Stage != nil {
+			key("A", "stage")
+		}
 		key("c", "comment")
 		key("1-5", "kind")
 		key("v/⇧↑↓", "select")
 		key("←/→", "file")
 		if len(m.rev.Comments) > 0 {
 			key("R", "summary")
+		}
+		if m.raw {
+			key("P", "pretty")
+		} else {
+			key("P", "source")
 		}
 		key("S", "submit")
 		key("?", "help")

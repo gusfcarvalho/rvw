@@ -445,6 +445,7 @@ var helpSections = []struct {
 		{"d", "delete the thread"},
 		{"x", "resolve / reopen the thread"},
 		{"m", "mark file as viewed (folds it)"},
+		{"A", "stage the current file with git add, even while folded"},
 		{"S", "submit review: confirm all pending comments"},
 		{"E ctrl+x", "save a snapshot: diff + comments + this screen (ctrl+x works anywhere)"},
 	}},
@@ -452,6 +453,8 @@ var helpSections = []struct {
 		{"a", "one file at a time / all files"},
 		{"z / Z", "fold file / all files"},
 		{"o / O", "show or fold removed lines with no counterpart (here / everywhere)"},
+		{"P", "pretty view / original source"},
+		{"Y", "save diagram preview as an editable .excalidraw file"},
 		{"w", "toggle line wrapping"},
 		{"h/l", "scroll horizontally (no wrap)"},
 		{"q", "quit (comments are saved as you go)"},
@@ -477,6 +480,7 @@ func (m *Model) helpView() []string {
 			"x             resolve or reopen the selected thread",
 			"r / e / d     reply / edit your message / delete thread",
 			"f             go to the original file and line",
+			"P             pretty view / original source",
 			"esc / R       back / return to the main diff",
 			"S / q         submit / quit",
 		} {
@@ -497,5 +501,15 @@ func (m *Model) helpView() []string {
 	b.Blank()
 	b.Text("Comments are saved to "+m.cfg.ReviewPath+" as you type them, as pending drafts. Submitting confirms them.", render.Style{Fg: t.Dim})
 	b.Bottom([]render.Span{span("any key closes", render.Style{Fg: t.Dim})})
+	return b.Rows()
+}
+
+func (m *Model) stageView() []string {
+	t := m.r.Theme
+	b := m.r.NewPanel(max(12, min(m.width-4, 74)), t.Accent, t.Accent, true)
+	b.Top([]render.Span{span("Stage file?", render.Style{Fg: t.Accent, Bold: true})}, nil)
+	b.Text(m.files[m.curPos().File].DisplayPath(), render.Style{Bold: true})
+	b.Text("git add stages the entire current file, including edits made since opening this review.", render.Style{Fg: t.Dim})
+	b.Bottom([]render.Span{span("enter stage · esc cancel", render.Style{Fg: t.Accent})})
 	return b.Rows()
 }

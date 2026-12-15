@@ -8,6 +8,7 @@ type ViewState struct {
 	Width     int     `json:"width"`
 	Height    int     `json:"height"`
 	Theme     string  `json:"theme,omitempty"`
+	NoPretty  bool    `json:"no_pretty,omitempty"`
 	Wrap      bool    `json:"wrap"`
 	XOffset   int     `json:"x_offset,omitempty"`
 	Top       int     `json:"top"`

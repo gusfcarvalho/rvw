@@ -26,6 +26,10 @@ whole line.
 
 ## Features
 
+- **Language-aware highlighting.** Code and Markdown fences use syntax colors
+  over the existing diff backgrounds. Preview Mermaid flowcharts and Excalidraw
+  scenes in the terminal, switch to the original text with `P`, or save an
+  editable diagram with `Y`.
 - **Word-level highlighting.** Removed and added lines are paired by similarity
   and diffed token by token. Changed words are underlined and emphasised; lines
   that were rewritten entirely are not cluttered with noise.
@@ -39,7 +43,7 @@ whole line.
   counterpart in the new text is folded into a single row (`o` to show it).
 - **Untracked files** appear as additions in working tree reviews. Git's
   ignore rules and path filters apply. You can review and comment on new files
-  without staging them.
+  without staging them. Press `A` to stage a file when you’re ready.
 - **Everything `git diff` accepts**: `rvw main...HEAD`, `rvw --cached`,
   `rvw HEAD~3 -- docs/`, `rvw --no-index a b`, `git diff | rvw`. Output formats
   rvw does not render (`--stat`, `--name-only`, `--word-diff`, …) go straight to git.
@@ -110,6 +114,7 @@ rvw's own flags (everything else is passed to `git diff`):
 | `--print` | print instead of opening the viewer |
 | `--color[=auto\|always\|never]`, `--no-color` | colors when printing |
 | `--theme auto\|dark\|light` | color theme (auto asks the terminal) |
+| `--no-pretty` | start with original source, without syntax colors or diagram previews |
 | `--no-wrap` | start with long lines truncated |
 | `--no-untracked` | exclude untracked files from working tree reviews |
 | `--all-files` | show all files in one scroll instead of one at a time |
@@ -152,6 +157,9 @@ A git ref named `comments` or `version` would collide with these; use
 | `v`, `shift+↑`/`shift+↓`, `J`/`K` | select a range of lines (`ctrl`/`cmd`/`alt`+arrows too, when the terminal passes them on); then `c` or `1`…`5` |
 | `r` / `e` / `d` / `x` | reply / edit / delete / resolve the thread on the line |
 | `m` | mark the file as viewed (folds it) |
+| `A` | stage the current file, even when folded (`enter` confirms, `esc` cancels) |
+| `P` | switch between pretty view and original source, including in reply diffs |
+| `Y` | save the selected diagram as an editable `.excalidraw` file |
 | `z` / `Z` | fold the file / all files |
 | `o` / `O` | show or fold removed lines that have no counterpart (here / everywhere) |
 | `w` | toggle wrapping; `h`/`l` scroll when not wrapping |
@@ -164,6 +172,55 @@ A git ref named `comments` or `version` would collide with these; use
 
 In the comment editor: `ctrl+s` (or `ctrl+enter` / `alt+enter` where the
 terminal supports it) saves, `tab` changes the kind, `esc` cancels.
+
+### Reviewing code and diagrams
+
+rvw picks a syntax highlighter from the filename or the language on a Markdown
+fence. The diff keeps its line numbers, red and green backgrounds, and
+word-level emphasis. Press `P` to see the original text. This only changes
+the display. Comments always quote the source.
+
+For example, put this block in a Markdown file and open its diff in rvw.
+
+````markdown
+```mermaid
+flowchart LR
+  A[Client] --> B{Ready?}
+  B -->|Yes| C[Send]
+  B -->|No| D[Wait]
+```
+````
+
+rvw previews Mermaid flowcharts in `mermaid` fences and `.mmd` or `.mermaid`
+files. It also reads Excalidraw scenes in `excalidraw` or `json` fences,
+`.excalidraw` and `.excalidraw.json` files, and JSON patches with a visible
+`"type": "excalidraw"` marker. Live Git reviews can recover surrounding
+fences from the original blob. Piped patches and shared reviews only have
+the context included in the patch.
+
+- Move to a preview and press `Enter` to inspect the source lines. A diagram
+  with comments keeps those lines visible below the preview.
+- Press `Y` on a preview in the main diff to save the updated scene, or the
+  previous scene for a deletion. rvw writes a new `diagram-*.excalidraw`
+  beside the review file, normally under `.rvw/`. Mermaid charts become
+  editable shapes, labels, and connectors. Native scenes retain their JSON.
+- Previews run locally. Terminal geometry is approximate and styling is
+  simplified. Large, incomplete, or unsupported diagrams such as scenes
+  with embedded images may display as source. Use `--no-pretty --all-removed`
+  to print or review every source line in the patch.
+
+### Staging files
+
+In a live working tree review, press `z` to fold the current file, then
+`A` and `Enter` to stage it. You can also press `A` while the file is open.
+Check the path in the confirmation and press `Esc` to cancel. Marking a file
+viewed with `m` advances to the next file when one is available.
+
+Staging runs `git add` on the entire current file, including any edits made
+after opening rvw. It also handles untracked files, deletions, and both paths
+of a rename. The file stays in the current review with a staged badge.
+Reopen rvw to refresh the diff. Staging is disabled for saved patches, piped
+input, staged changes, and comparisons between commits.
 
 ## Sharing a review
 

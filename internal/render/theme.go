@@ -29,7 +29,8 @@ type Theme struct {
 	PanelBg              color.Color
 	Pending, Ok, Warning color.Color
 
-	Kinds map[review.Kind]color.Color
+	SyntaxKeyword, SyntaxString, SyntaxNumber, SyntaxFunction, SyntaxComment color.Color
+	Kinds                                                                    map[review.Kind]color.Color
 }
 
 var hex = lipgloss.Color
@@ -37,7 +38,9 @@ var hex = lipgloss.Color
 // DarkTheme is tuned for dark terminal backgrounds.
 func DarkTheme() Theme {
 	return Theme{
-		Dark:        true,
+		Dark:          true,
+		SyntaxKeyword: hex("#d2a8ff"), SyntaxString: hex("#a5d6ff"), SyntaxNumber: hex("#ffc680"),
+		SyntaxFunction: hex("#68dfcd"), SyntaxComment: hex("#9caabd"),
 		Fg:          hex("#e6edf3"),
 		Dim:         hex("#8b949e"),
 		Accent:      hex("#58a6ff"),
@@ -80,6 +83,8 @@ func DarkTheme() Theme {
 // LightTheme is tuned for light terminal backgrounds.
 func LightTheme() Theme {
 	return Theme{
+		SyntaxKeyword: hex("#8250df"), SyntaxString: hex("#0a4f86"), SyntaxNumber: hex("#974203"),
+		SyntaxFunction: hex("#00675d"), SyntaxComment: hex("#52616d"),
 		Fg:          hex("#1f2328"),
 		Dim:         hex("#656d76"),
 		Accent:      hex("#0969da"),

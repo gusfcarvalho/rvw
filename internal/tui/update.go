@@ -151,6 +151,23 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 			m.overlay = ovNone
 		}
 		return nil
+	case ovStage:
+		switch key {
+		case "y", "enter":
+			m.overlay = ovNone
+			fi := m.curPos().File
+			f := m.files[fi]
+			if err := m.cfg.Stage(f); err != nil {
+				m.setStatus(firstLine(err.Error()), true)
+				return nil
+			}
+			m.staged[fi] = true
+			m.dirty(fi)
+			m.setStatus("Staged "+f.DisplayPath(), false)
+		case "n", "esc", "q":
+			m.overlay = ovNone
+		}
+		return nil
 	case ovDelete:
 		switch key {
 		case "y", "enter":
@@ -177,11 +194,15 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	if m.editor != nil {
 		return m.updateEditor(k)
 	}
-	if m.width == 0 || len(m.tFirst) != len(m.targets) {
+	if m.width == 0 || m.summary == nil && len(m.tFirst) != len(m.targets) {
 		return nil // not laid out yet
 	}
 
 	m.setStatus("", false)
+	if key == "P" {
+		m.togglePretty()
+		return nil
+	}
 	if key != "q" && key != "?" && key != "S" {
 		if m.summary != nil {
 			return m.updateSummary(key)
@@ -205,9 +226,9 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	case "?":
 		m.overlay = ovHelp
 	case "j", "down":
-		m.moveTo(m.cursor + 1)
+		m.step(1)
 	case "k", "up":
-		m.moveTo(m.cursor - 1)
+		m.step(-1)
 	case "ctrl+d", "pgdown", "space", "ctrl+f":
 		step := vh / 2
 		if key != "ctrl+d" {
@@ -244,7 +265,16 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 		m.gotoFile(m.curPos().File - 1)
 	case "a":
 		m.toggleAllFiles()
+	case "A":
+		if m.cfg.Stage == nil {
+			m.setStatus("Staging is available only in a live working tree review", false)
+		} else {
+			m.overlay = ovStage
+		}
+	case "Y":
+		m.saveDiagram()
 	case "1", "2", "3", "4", "5":
+		m.revealDiagram()
 		return m.commentWithKind(review.Kinds[key[0]-'1'])
 	case "n":
 		m.jump(+1, func(p review.Position) bool { return p.Line == 0 })
@@ -275,6 +305,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 		m.ensureVisible()
 		m.setStatus(map[bool]string{true: "wrapping long lines", false: "truncating long lines (h/l to scroll)"}[m.wrap], false)
 	case "v", "V":
+		m.revealDiagram()
 		switch {
 		case m.selStart >= 0:
 			m.selStart = -1
@@ -289,6 +320,12 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	case "O":
 		m.toggleAllRuns()
 	case "c", "enter":
+		if b, anchored := m.preview(m.curPos()); b != nil && !anchored {
+			m.revealDiagram()
+			if key == "enter" {
+				return nil
+			}
+		}
 		if key == "enter" && m.curPos().IsHeader() && m.selStart < 0 {
 			m.toggleFold(m.curPos().File)
 			return nil
@@ -343,11 +380,32 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+// Scroll through a preview taller than the viewport before moving away.
+func (m *Model) step(dir int) {
+	if m.diagramAt(m.curPos()) != nil {
+		first, last := m.tFirst[m.cursor], m.tLast[m.cursor]
+		if dir > 0 && last >= m.top+m.viewHeight() || dir < 0 && first < m.top {
+			m.scroll(dir)
+			return
+		}
+	}
+	m.moveTo(m.cursor + dir)
+}
+
 func (m *Model) page(rows int) {
 	if len(m.targets) == 0 {
 		return
 	}
-	cur := m.tFirst[m.cursor]
+	cur := max(m.top, m.tFirst[m.cursor])
+	if m.diagramAt(m.curPos()) != nil && m.tLast[m.cursor]-m.tFirst[m.cursor]+1 > m.viewHeight() {
+		if rows > 0 && m.tLast[m.cursor] >= m.top+m.viewHeight() || rows < 0 && m.tFirst[m.cursor] < m.top {
+			m.top = max(m.tFirst[m.cursor], min(m.top+rows, m.tLast[m.cursor]-m.viewHeight()+1))
+			return
+		}
+		if rows > 0 {
+			cur = m.tLast[m.cursor]
+		}
+	}
 	m.top += rows
 	m.clampTop()
 	dir := 1

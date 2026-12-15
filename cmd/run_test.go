@@ -105,3 +105,29 @@ func TestOpenMissingFile(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPartialMarkdownDiagram(t *testing.T) {
+	gitRepo(t)
+	write := func(label string) {
+		t.Helper()
+		doc := "# Usage\n\n```mermaid\nflowchart LR\nA[Client] --> B[" + label + "]\n```\n"
+		if err := os.WriteFile("doc.md", []byte(doc), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("Server")
+	if out, err := exec.Command("git", "add", "doc.md").CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	write("Gateway")
+	for _, raw := range []bool{false, true} {
+		var out, stderr bytes.Buffer
+		if err := run(&options{print: true, noPretty: raw, color: "never"}, []string{"-U0"}, &out, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "Gateway") || !strings.Contains(got, "Server") || strings.Contains(got, "A[Client]") != raw || strings.Contains(got, "Mermaid · before") == raw || strings.Contains(got, "Mermaid · after") == raw {
+			t.Errorf("no-pretty=%t\n%s", raw, got)
+		}
+	}
+}

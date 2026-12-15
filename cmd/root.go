@@ -31,6 +31,7 @@ type options struct {
 	theme       string
 	noMouse     bool
 	noWrap      bool
+	noPretty    bool
 	noUntracked bool
 	tabWidth    int
 	stdin       bool
@@ -73,6 +74,7 @@ Keys (press ? in the viewer for the full list):
   j/k ↑/↓  move              c / enter  comment (or reply)    S  submit review
   ←/→      prev/next file    1 … 5      comment, question, issue, suggestion, nit
   n/p      next/prev hunk    v ⇧↑/⇧↓    select lines          q  quit
+  P        pretty / source   Y          save diagram          A  stage file
   R        review summary    D          inspect reply changes
   o/O      show removed lines with no counterpart (here/all)`
 
@@ -109,6 +111,7 @@ func newRootCmd() *cobra.Command {
 	f.BoolVar(&o.noColor, "no-color", false, "same as --color=never")
 	f.StringVar(&o.theme, "theme", "auto", "color theme: auto, dark, light")
 	f.BoolVar(&o.noMouse, "no-mouse", false, "disable mouse support (keeps native text selection)")
+	f.BoolVar(&o.noPretty, "no-pretty", false, "show original source without syntax colors or diagram previews")
 	f.BoolVar(&o.noWrap, "no-wrap", false, "start with long lines truncated instead of wrapped")
 	f.BoolVar(&o.noUntracked, "no-untracked", false, "exclude untracked files from working tree reviews")
 	f.IntVar(&o.tabWidth, "tab-width", 4, "tab width")
@@ -236,6 +239,13 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 		SnapshotDir: filepath.Dir(path),
 		AllRemoved:  o.allRemoved,
 		AllFiles:    o.allFiles,
+		NoPretty:    o.noPretty,
+	}
+	if src == fromGit {
+		cfg.Blob = gitx.Blob
+		if interactive {
+			cfg.Stage = gitx.Stager(rev.Repository, gitArgs)
+		}
 	}
 	if src == fromFile {
 		cfg.Title += "  · " + filepath.Base(path)
@@ -248,7 +258,7 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	case o.screen:
 		return printScreen(o, cfg, stdout)
 	case !interactive:
-		return printDiff(o, files, rev, stdout)
+		return printDiff(o, cfg, stdout)
 	}
 	if len(files) == 0 && len(rev.Comments) == 0 {
 		if src == fromGit && len(gitArgs) == 0 {
@@ -404,20 +414,21 @@ func colorWriter(o *options, w io.Writer) (*colorprofile.Writer, error) {
 	return cw, nil
 }
 
-func printDiff(o *options, files []*diff.File, rev *review.Review, stdout io.Writer) error {
+func printDiff(o *options, cfg tui.Config, stdout io.Writer) error {
 	w, err := colorWriter(o, stdout)
 	if err != nil {
 		return err
 	}
 	tty := isTerminalWriter(stdout)
-	opts := render.Options{Wrap: !o.noWrap}
+	opts := render.Options{Wrap: !o.noWrap, Raw: o.noPretty}
 	if tty {
 		if width, _, err := term.GetSize(os.Stdout.Fd()); err == nil {
 			opts.Width = width
 		}
 	}
 	r := render.New(pickTheme(o.theme, tty && isTerminal(os.Stdin)), o.tabWidth)
-	return r.Print(w, files, review.Index(files, rev.Comments), opts, !o.allRemoved)
+	r.Blob = cfg.Blob
+	return r.Print(w, cfg.Files, review.Index(cfg.Files, cfg.Review.Comments), opts, !o.allRemoved)
 }
 
 // printScreen prints one frame of the viewer: the saved screen of a

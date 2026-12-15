@@ -81,6 +81,7 @@ func (m *Model) captureView() *review.ViewState {
 		Height:    m.height,
 		Theme:     "dark",
 		Wrap:      m.wrap,
+		NoPretty:  m.raw,
 		XOffset:   m.xoff,
 		Top:       m.top,
 		Cursor:    m.anchorOf(m.curPos()),
@@ -169,6 +170,7 @@ func (m *Model) applyViewOptions(v *review.ViewState) {
 		}
 	}
 	m.wrap, m.xoff = v.Wrap, v.XOffset
+	m.raw = m.cfg.NoPretty || v.NoPretty
 	for fi, f := range m.files {
 		m.collapsed[fi] = slices.Contains(v.Collapsed, f.Path())
 	}

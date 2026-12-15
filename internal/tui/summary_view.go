@@ -132,7 +132,7 @@ func (m *Model) cardRows() []string {
 }
 
 func (m *Model) detailRows(c *review.Comment, d *replyView) []string {
-	o := render.Options{Width: m.width, Wrap: true}
+	o := render.Options{Width: m.width, Wrap: true, Raw: m.raw}
 	if d.thread {
 		return m.r.Thread(render.ThreadView{Comment: c, Expanded: true, Now: m.now()}, 1, o)
 	}
@@ -166,8 +166,15 @@ func (m *Model) detailRows(c *review.Comment, d *replyView) []string {
 		rows = append(rows, m.bar([]render.Span{span(line, render.Style{Fg: t.HunkFg, Bold: true})}, nil))
 	}
 	numW := render.NumWidth(&diff.File{Hunks: []*diff.Hunk{ch.hunk}})
-	for _, l := range ch.hunk.Lines {
-		rows = append(rows, m.r.Line(render.LineView{Line: l, NumWidth: numW}, o)...)
+	for i, l := range ch.hunk.Lines {
+		lv := render.LineView{Line: l, NumWidth: numW, Format: ch.format[l]}
+		if !m.raw && lv.Format != nil && lv.Format.Block != nil {
+			lv.Block = lv.Format.Block
+			if lv.Block.Start != i {
+				continue
+			}
+		}
+		rows = append(rows, m.r.Line(lv, o)...)
 	}
 	return rows
 }

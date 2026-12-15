@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/gusfcarvalho/rvw/internal/diff"
+	"github.com/gusfcarvalho/rvw/internal/pretty"
 	"github.com/gusfcarvalho/rvw/internal/render"
 	"github.com/gusfcarvalho/rvw/internal/review"
 )
@@ -41,6 +42,11 @@ type Config struct {
 	AllRemoved bool
 	// AllFiles shows every file in one scroll instead of one file at a time.
 	AllFiles bool
+	NoPretty bool
+	// Blob supplies the preimage of a live Git hunk for document parsing.
+	Blob func(string) []byte
+	// Stage is nil for saved reviews, stdin and non-working-tree diffs.
+	Stage func(*diff.File) error
 }
 
 // Result reports what happened during the session.
@@ -99,6 +105,7 @@ const (
 	ovSubmit
 	ovQuit
 	ovDelete
+	ovStage
 )
 
 // largeDiff is the number of changed lines above which files start folded.
@@ -122,9 +129,12 @@ type Model struct {
 
 	width, height int
 	wrap          bool
+	raw           bool
+	formats       []pretty.File
 	xoff          int
 
 	collapsed []bool
+	staged    []bool
 	anchors   review.Anchors
 
 	targets  []review.Position
@@ -185,12 +195,15 @@ func New(cfg Config) *Model {
 		now:           cfg.Now,
 		save:          cfg.Save,
 		wrap:          cfg.Wrap,
+		raw:           cfg.NoPretty,
+		formats:       make([]pretty.File, len(cfg.Files)),
 		selStart:      -1,
 		showUnrelated: cfg.AllRemoved,
 		expanded:      map[review.Position]bool{},
 		allFiles:      cfg.AllFiles,
 		lastPos:       map[int]review.Position{},
 		collapsed:     make([]bool, len(cfg.Files)),
+		staged:        make([]bool, len(cfg.Files)),
 		fileRows:      make([][]row, len(cfg.Files)),
 		fileDirty:     make([]bool, len(cfg.Files)),
 	}
@@ -201,7 +214,7 @@ func New(cfg Config) *Model {
 		m.save = review.Save
 	}
 	for i, f := range m.files {
-		m.collapsed[i] = m.rev.IsViewed(f.Path()) || f.Added+f.Removed > largeDiff || generatedFiles[path.Base(f.Path())]
+		m.collapsed[i] = m.rev.IsViewed(f.Path()) || f.Added+f.Removed > largeDiff && pretty.Kind(f) != "Excalidraw" || generatedFiles[path.Base(f.Path())]
 	}
 	m.anchors = review.Index(m.files, m.rev.Comments)
 	m.buildTargets()
@@ -255,7 +268,7 @@ func (m *Model) dirty(fi int) {
 }
 
 func (m *Model) opts() render.Options {
-	return render.Options{Width: m.width, Wrap: m.wrap, XOffset: m.xoff}
+	return render.Options{Width: m.width, Wrap: m.wrap, XOffset: m.xoff, Raw: m.raw, Interactive: true}
 }
 
 func (m *Model) viewHeight() int { return max(m.height-2, 1) }
@@ -297,10 +310,16 @@ func (m *Model) buildTargets() {
 		if m.collapsed[fi] {
 			continue
 		}
+		if pretty.Kind(f) != "" {
+			m.format(fi)
+		}
 		for hi, h := range f.Hunks {
 			for li := 0; li < len(h.Lines); li++ {
-				add(review.Position{File: fi, Hunk: hi, Line: li})
-				if end, folded := m.foldedRun(review.Position{File: fi, Hunk: hi, Line: li}); folded {
+				p := review.Position{File: fi, Hunk: hi, Line: li}
+				add(p)
+				if b, anchored := m.preview(p); b != nil && !anchored {
+					li = b.End - 1
+				} else if end, folded := m.foldedRun(p); folded {
 					li = end - 1
 				}
 			}
@@ -380,10 +399,11 @@ func (m *Model) layoutFile(fi int) []row {
 	hpos := review.Position{File: fi, Hunk: -1, Line: -1}
 	threads, pending := m.anchors.FileThreads(fi)
 	rows := []row{{kind: rkFileHeader, pos: hpos, text: m.r.FileHeader(render.FileHeaderView{
-		File: f, Collapsed: m.collapsed[fi], Viewed: m.rev.IsViewed(f.Path()), Threads: threads, Pending: pending,
+		File: f, Staged: m.staged[fi], Collapsed: m.collapsed[fi], Viewed: m.rev.IsViewed(f.Path()), Threads: threads, Pending: pending,
 	}, o)}}
 	rows = m.appendThreads(rows, hpos, gw)
 	if !m.collapsed[fi] {
+		format := m.format(fi)
 		for _, note := range render.FileNotes(f) {
 			rows = append(rows, row{kind: rkNote, pos: review.Position{File: fi, Hunk: -2, Line: -1}, text: m.r.Note(note, numW, o)})
 		}
@@ -398,7 +418,11 @@ func (m *Model) layoutFile(fi int) []row {
 					li = end - 1
 					continue
 				}
-				lv := render.LineView{Line: l, NumWidth: numW}
+				lv := render.LineView{Line: l, NumWidth: numW, Format: format[l]}
+				lv.Block, lv.WithSource = m.preview(pos)
+				if lv.Block != nil && !lv.WithSource {
+					li = lv.Block.End - 1
+				}
 				if cs := m.anchors.At[pos]; len(cs) > 0 {
 					lv.Thread = m.r.Theme.KindColor(cs[0].Kind)
 				}
@@ -508,6 +532,9 @@ func (m *Model) highlight(t int) render.Highlight {
 // reindex re-anchors comments after the review changed.
 func (m *Model) reindex(fi int) {
 	m.anchors = review.Index(m.files, m.rev.Comments)
+	if fi >= 0 && pretty.Kind(m.files[fi]) != "" {
+		m.buildTargets()
+	}
 	m.dirty(fi)
 }
 
@@ -559,9 +586,21 @@ func (m *Model) newComment(start, end review.Position, kind review.Kind, body st
 	}
 	c.Hunk = f.Hunks[end.Hunk].Header
 	c.Side, c.Line = review.LineSide(m.lineAt(end))
-	for t := m.tindex[start]; t <= m.tindex[end]; t++ {
-		p := m.targets[t]
-		if l := m.lineAt(p); l != nil && p.File == end.File {
+	if start.IsHeader() || start.File != end.File {
+		start = end
+	}
+	// A range can span a folded diagram or a run of removed lines.
+	// Copy the original patch lines, including those without cursor targets.
+	for hi := start.Hunk; hi <= end.Hunk; hi++ {
+		lines := f.Hunks[hi].Lines
+		lo, high := 0, len(lines)
+		if hi == start.Hunk {
+			lo = start.Line
+		}
+		if hi == end.Hunk {
+			high = end.Line + 1
+		}
+		for _, l := range lines[lo:high] {
 			c.Code = append(c.Code, l.Kind.Prefix()+l.Content)
 		}
 	}
@@ -584,8 +623,9 @@ func (m *Model) foldedRun(p review.Position) (end int, folded bool) {
 	if p.IsHeader() {
 		return 0, false
 	}
-	end, ok := m.files[p.File].Hunks[p.Hunk].UnrelatedRun(p.Line)
-	if !ok || m.showUnrelated || m.expanded[p] || m.anchors.AnyIn(p.File, p.Hunk, p.Line, end) {
+	h := m.files[p.File].Hunks[p.Hunk]
+	end, ok := h.UnrelatedRun(p.Line)
+	if !ok || m.showUnrelated || m.expanded[p] || m.anchors.AnyIn(p.File, p.Hunk, p.Line, end) || m.formats[p.File].HasDiagram(h.Lines[p.Line:end]) {
 		return end, false
 	}
 	return end, true
@@ -707,6 +747,7 @@ func (m *Model) toggleAllFiles() {
 
 // extendSelection grows (or starts) a range selection by one line.
 func (m *Model) extendSelection(dir int) {
+	m.revealDiagram()
 	cur := m.curPos()
 	if cur.IsHeader() {
 		m.setStatus("move to a diff line to start a selection", false)

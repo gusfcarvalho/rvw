@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/gusfcarvalho/rvw/internal/diff"
+	"github.com/gusfcarvalho/rvw/internal/pretty"
 	"github.com/gusfcarvalho/rvw/internal/review"
 )
 
@@ -21,7 +22,8 @@ type Options struct {
 	// Wrap soft-wraps long lines; otherwise they are truncated.
 	Wrap bool
 	// XOffset scrolls unwrapped lines horizontally.
-	XOffset int
+	XOffset          int
+	Raw, Interactive bool
 }
 
 // Highlight is the cursor state of a row.
@@ -38,6 +40,7 @@ const (
 type Renderer struct {
 	Theme    Theme
 	TabWidth int
+	Blob     func(string) []byte
 }
 
 // New returns a renderer.
@@ -92,9 +95,12 @@ func GutterWidth(numW int) int { return 2*numW + 7 }
 
 // LineView is a diff line to render.
 type LineView struct {
-	Line      *diff.Line
-	NumWidth  int
-	Highlight Highlight
+	Line       *diff.Line
+	NumWidth   int
+	Highlight  Highlight
+	Format     *pretty.Line
+	Block      *pretty.Block
+	WithSource bool // also render the anchored source line below a preview
 	// Thread is the color of the thread indicator; nil when the line has no
 	// comment.
 	Thread color.Color
@@ -158,19 +164,34 @@ func (r *Renderer) Mark(hl Highlight) string {
 
 // Line renders a diff line as one or more rows.
 func (r *Renderer) Line(v LineView, o Options) []string {
+	var preview []string
+	if v.Block != nil && !o.Raw {
+		preview = r.diagramRows(v, o)
+		if !v.WithSource {
+			return preview
+		}
+	}
 	l := v.Line
 	ls := r.lineStyles(l.Kind, v.Highlight)
 	segs := l.Segments
 	if segs == nil {
 		segs = []diff.Segment{{Text: l.Content}}
 	}
-	styles := []Style{ls.base, ls.emph, {Fg: r.Theme.Dim, Bg: ls.base.Bg, Italic: true}}
-	text, cells := r.cells(segs, l.NoNewline)
+	styles := r.palette(ls)
+	var runs []pretty.Run
+	var rail string
+	if v.Format != nil && !o.Raw {
+		runs, rail = v.Format.Runs, v.Format.Rail
+		if v.Format.Fence != "" && l.Segments == nil && !l.NoNewline {
+			segs = []diff.Segment{{Text: v.Format.Fence}}
+		}
+	}
+	text, cells := r.cells(segs, l.NoNewline, runs)
 
 	gw := GutterWidth(v.NumWidth)
 	cw := 0
 	if o.Width > 0 {
-		cw = max(o.Width-gw, 8)
+		cw = max(o.Width-gw-ansi.StringWidth(rail), 1)
 	}
 	ranges := layoutCells(text, cells, cw, o)
 
@@ -198,7 +219,10 @@ func (r *Renderer) Line(v LineView, o Options) []string {
 			b.WriteString(ls.gutter.Render(strings.Repeat(" ", gw-2)))
 		}
 		b.WriteString(ls.base.Render(" "))
-		used := writeCells(&b, text, cells[rg.from:rg.to], styles)
+		if rail != "" {
+			b.WriteString(styles[headingStyle].Render(rail))
+		}
+		used := writeCells(&b, text, cells[rg.from:rg.to], styles[:])
 		if rg.truncated {
 			b.WriteString(Style{Fg: r.Theme.Dim, Bg: ls.base.Bg}.Render("›"))
 			used++
@@ -209,7 +233,10 @@ func (r *Renderer) Line(v LineView, o Options) []string {
 		b.WriteString(ansi.ResetStyle)
 		rows = append(rows, b.String())
 	}
-	return rows
+	if len(preview) == 0 {
+		return rows
+	}
+	return append(preview, rows...)
 }
 
 // cell is a grapheme of expanded line content.
@@ -221,7 +248,7 @@ type cell struct {
 // cells expands tabs and control characters of the segments and splits the
 // result into styled grapheme cells. Style 0 is the line base, 1 the
 // emphasis of changed words, 2 an annotation.
-func (r *Renderer) cells(segs []diff.Segment, noNewline bool) (string, []cell) {
+func (r *Renderer) cells(segs []diff.Segment, noNewline bool, runs []pretty.Run) (string, []cell) {
 	var b strings.Builder
 	var cells []cell
 	col := 0
@@ -231,13 +258,20 @@ func (r *Renderer) cells(segs []diff.Segment, noNewline bool) (string, []cell) {
 		cells = append(cells, cell{int32(start), int32(b.Len()), uint8(w), st})
 		col += w
 	}
+	offset := 0
 	for _, seg := range segs {
-		var st uint8
-		if seg.Changed {
-			st = 1
-		}
+		offset += len(seg.Text)
 		s := seg.Text
 		for len(s) > 0 {
+			for len(runs) > 0 && runs[0].End <= offset-len(s) {
+				runs = runs[1:]
+			}
+			var st uint8
+			if seg.Changed {
+				st = wordStyle
+			} else if len(runs) > 0 {
+				st = syntaxStyle(runs[0].Token)
+			}
 			c := s[0]
 			switch {
 			case c == '\t':
@@ -398,6 +432,7 @@ type FileHeaderView struct {
 	File      *diff.File
 	Collapsed bool
 	Viewed    bool
+	Staged    bool
 	Focused   bool
 	Threads   int
 	Pending   int
@@ -456,6 +491,9 @@ func (r *Renderer) FileHeader(v FileHeaderView, o Options) string {
 			c = t.Pending
 		}
 		right = append(right, Span{fmt.Sprintf("● %d  ", v.Threads), Style{Fg: c, Bold: true}})
+	}
+	if v.Staged {
+		right = append(right, Span{"✓ staged  ", Style{Fg: t.Ok, Bold: true}})
 	}
 	if v.Viewed {
 		right = append(right, Span{"✓ viewed  ", Style{Fg: t.Ok}})

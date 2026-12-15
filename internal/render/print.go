@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/gusfcarvalho/rvw/internal/diff"
+	"github.com/gusfcarvalho/rvw/internal/pretty"
 	"github.com/gusfcarvalho/rvw/internal/review"
 )
 
@@ -30,6 +31,10 @@ func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors
 		return nil
 	}
 	for fi, f := range files {
+		var format pretty.File
+		if !o.Raw {
+			format = pretty.Format(f, r.Blob)
+		}
 		numW := NumWidth(f)
 		gw := GutterWidth(numW)
 		th, pending := anchors.FileThreads(fi)
@@ -51,14 +56,22 @@ func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors
 			for li := 0; li < len(h.Lines); li++ {
 				l := h.Lines[li]
 				pos := review.Position{File: fi, Hunk: hi, Line: li}
-				if end, ok := h.UnrelatedRun(li); ok && fold && !anchors.AnyIn(fi, hi, li, end) {
+				lv := LineView{Line: l, NumWidth: numW, Format: format[l]}
+				if p := format[l]; p != nil && p.Block != nil {
+					if b := p.Block; b.Start == li {
+						lv.Block = b
+						lv.WithSource = anchors.AnyIn(fi, hi, b.Start, b.End)
+						if !lv.WithSource {
+							li = b.End - 1
+						}
+					}
+				} else if end, ok := h.UnrelatedRun(li); ok && fold && !anchors.AnyIn(fi, hi, li, end) && !format.HasDiagram(h.Lines[li:end]) {
 					if err := emit(r.Fold(FoldView{Lines: h.Lines[li:end], NumWidth: numW}, o)); err != nil {
 						return err
 					}
 					li = end - 1
 					continue
 				}
-				lv := LineView{Line: l, NumWidth: numW}
 				if cs := anchors.At[pos]; len(cs) > 0 {
 					lv.Thread = r.Theme.KindColor(cs[0].Kind)
 				}

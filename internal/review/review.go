@@ -346,13 +346,9 @@ func Load(path string) (*Review, error) {
 	return &r, nil
 }
 
-// Save writes the review atomically. When it creates the review directory it
-// also drops a .gitignore in it so review files are not committed by accident.
-func Save(path string, r *Review) error {
-	r.Schema = SchemaVersion
-	r.Tool = "rvw"
-	r.Instructions = Instructions
-	dir := filepath.Dir(path)
+// EnsureDir creates the review directory and keeps new .rvw directories
+// out of Git, including when a diagram is the first file saved there.
+func EnsureDir(dir string) error {
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -360,6 +356,18 @@ func Save(path string, r *Review) error {
 		if filepath.Base(dir) == ".rvw" {
 			_ = os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o644)
 		}
+	}
+	return nil
+}
+
+// Save writes the review atomically.
+func Save(path string, r *Review) error {
+	r.Schema = SchemaVersion
+	r.Tool = "rvw"
+	r.Instructions = Instructions
+	dir := filepath.Dir(path)
+	if err := EnsureDir(dir); err != nil {
+		return err
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
