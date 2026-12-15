@@ -115,6 +115,16 @@ func (m *Model) captureView() *review.ViewState {
 	case ovDelete:
 		v.Target = m.pendingDelete.ID
 	}
+	if s := m.summary; s != nil {
+		v.Summary = &review.SummaryState{Comment: m.rev.Comments[s.index].ID, Offset: s.offset}
+		if d := s.detail; d != nil {
+			v.Summary.Detail, v.Summary.Inline, v.Summary.Thread = true, d.inline, d.thread
+			v.Summary.Block, v.Summary.Top = d.block, d.top
+			if len(d.messages) > 0 {
+				v.Summary.Message = d.messages[d.reply]
+			}
+		}
+	}
 	if ed := m.editor; ed != nil {
 		es := &review.EditorState{
 			Mode:   editorModes[ed.mode],
@@ -182,6 +192,22 @@ func (m *Model) applyViewOptions(v *review.ViewState) {
 // where it was. It runs once the terminal size is known.
 func (m *Model) restoreView(v *review.ViewState) {
 	m.layout()
+	if s := v.Summary; s != nil {
+		if c := m.rev.Find(s.Comment); c != nil {
+			m.openSummary(c)
+			m.summary.offset = s.Offset
+			if s.Detail {
+				m.inspect(c, s.Inline)
+				d := m.summary.detail
+				if i := slices.Index(d.messages, s.Message); i >= 0 {
+					d.selectReply(c, i)
+					d.block = max(0, min(s.Block, len(d.changes)-1))
+					d.thread = s.Thread
+				}
+				d.top = s.Top
+			}
+		}
+	}
 	if e := v.Editor; e != nil {
 		m.restoreEditor(e)
 	}
@@ -222,10 +248,16 @@ func (m *Model) restoreView(v *review.ViewState) {
 
 func (m *Model) restoreEditor(e *review.EditorState) {
 	anchor, ok := m.targetOf(e.Anchor)
-	if !ok {
-		return
+	if m.summary != nil {
+		if e.Mode == "new" || m.rev.Comments[m.summary.index].ID != e.Comment {
+			return
+		}
+	} else {
+		if !ok {
+			return
+		}
+		m.cursor = anchor
 	}
-	m.cursor = anchor
 	c := m.rev.Find(e.Comment)
 	switch e.Mode {
 	case "new":
@@ -238,7 +270,7 @@ func (m *Model) restoreEditor(e *review.EditorState) {
 			m.openEditor(edReply, c, 0)
 		}
 	case "edit":
-		if c != nil && e.Message < len(c.Thread) {
+		if c != nil && e.Message >= 0 && e.Message < len(c.Thread) {
 			m.openEditor(edEdit, c, e.Message)
 		}
 	}

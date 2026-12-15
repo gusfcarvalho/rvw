@@ -92,18 +92,28 @@ func (m *Model) openEditor(mode editorMode, c *review.Comment, msg int) tea.Cmd 
 	if ed.pos.File < 0 {
 		ed.pos = pos
 	}
-	indent := render.GutterWidth(render.NumWidth(m.files[ed.pos.File]))
+	indent := 1
+	if m.summary == nil {
+		indent = render.GutterWidth(render.NumWidth(m.files[ed.pos.File]))
+	} else {
+		// The summary editor floats above the selected card, including
+		// when there is no matching file in the current diff.
+		ed.pos, ed.start = review.Position{File: -1}, review.Position{File: -1}
+	}
 	ed.indent = indent
 	ed.ta = newTextarea(m.r.Theme, m.editorWidth(indent), placeholder)
 	if mode == edEdit {
 		ed.ta.SetValue(c.Thread[msg].Body)
 	}
 	m.editor = ed
+	m.setStatus("", false)
+	if m.summary != nil {
+		return ed.ta.Focus()
+	}
 	m.selStart = -1
 	if t, ok := m.tindex[ed.pos]; ok {
 		m.cursor = t
 	}
-	m.setStatus("", false)
 	m.dirty(ed.pos.File)
 	m.ensureVisible()
 	m.scrollToEditor()
@@ -146,6 +156,9 @@ func (m *Model) closeEditor() {
 	}
 	fi := m.editor.pos.File
 	m.editor = nil
+	if m.summary != nil {
+		return
+	}
 	m.dirty(fi)
 	m.ensureVisible()
 }
@@ -176,7 +189,7 @@ func (m *Model) updateEditor(msg tea.Msg) tea.Cmd {
 	}
 	var cmd tea.Cmd
 	ed.ta, cmd = ed.ta.Update(msg)
-	if len(m.editorView()) != ed.rowCount {
+	if m.summary == nil && len(m.editorView()) != ed.rowCount {
 		// The box grew or shrank: re-layout so rows below it move.
 		m.dirty(ed.pos.File)
 		m.layout()
@@ -222,7 +235,9 @@ func (m *Model) saveEditor() {
 	m.editor = nil
 	m.reindex(fi)
 	m.persist()
-	m.ensureVisible()
+	if m.summary == nil {
+		m.ensureVisible()
+	}
 }
 
 // editorView renders the editor box rows.

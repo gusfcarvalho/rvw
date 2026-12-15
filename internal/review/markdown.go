@@ -62,6 +62,13 @@ func Markdown(r *Review) string {
 			for _, line := range strings.Split(strings.TrimSpace(m.Body), "\n") {
 				fmt.Fprintf(&b, "> %s\n", line)
 			}
+			for _, block := range m.Diffs {
+				b.WriteString(">\n> ```diff\n")
+				for _, line := range strings.Split(strings.TrimSuffix(block, "\n"), "\n") {
+					fmt.Fprintf(&b, "> %s\n", line)
+				}
+				b.WriteString("> ```\n")
+			}
 			b.WriteString("\n")
 		}
 	}

@@ -36,7 +36,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.restoreView(v)
 		}
 	case tea.ColorProfileMsg:
-		m.profile = msg.Profile.String()
+		m.profile = msg.String()
 	case tea.BackgroundColorMsg:
 		if m.themeAuto && !msg.IsDark() {
 			m.r.Theme = render.LightTheme()
@@ -52,7 +52,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.submit.ta, cmd = m.submit.ta.Update(msg)
 		}
 	case tea.MouseWheelMsg:
-		if m.overlay == ovNone {
+		if m.overlay == ovNone && m.summary != nil && m.editor == nil {
+			switch msg.Mouse().Button {
+			case tea.MouseWheelUp:
+				m.summaryWheel(-1)
+			case tea.MouseWheelDown:
+				m.summaryWheel(1)
+			}
+		} else if m.overlay == ovNone && m.summary == nil {
 			switch msg.Mouse().Button {
 			case tea.MouseWheelUp:
 				m.scroll(-3)
@@ -63,7 +70,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseClickMsg:
 		if m.overlay == ovNone && m.editor == nil && msg.Mouse().Button == tea.MouseLeft {
 			if y := msg.Mouse().Y; y >= 1 && y <= m.viewHeight() {
-				if t := m.targetAtRow(m.top+y-1, -1); t >= 0 {
+				if m.summary != nil {
+					m.clickCard(y)
+				} else if ri := m.top + y - 1; ri < len(m.rows) && m.rows[ri].kind == rkThread {
+					m.inspect(m.rows[ri].thread, true)
+				} else if t := m.targetAtRow(ri, -1); t >= 0 {
 					m.moveTo(t)
 				}
 			}
@@ -76,7 +87,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.submit.ta, cmd = m.submit.ta.Update(msg)
 		}
 	}
-	if m.needLayout {
+	if m.needLayout && m.summary == nil {
 		m.layout()
 	}
 	if m.quitting() {
@@ -147,8 +158,16 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 			fi := m.fileOf(c)
 			m.rev.Delete(c.ID)
 			m.reindex(fi)
-			m.persist()
+			if s := m.summary; s != nil {
+				s.detail = nil
+				if len(m.rev.Comments) == 0 {
+					m.summary = nil
+				} else {
+					m.moveCard(0)
+				}
+			}
 			m.setStatus("deleted "+c.ID, false)
+			m.persist()
 			fallthrough
 		case "n", "esc":
 			m.overlay, m.pendingDelete = ovNone, nil
@@ -163,6 +182,14 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	}
 
 	m.setStatus("", false)
+	if key != "q" && key != "?" && key != "S" {
+		if m.summary != nil {
+			return m.updateSummary(key)
+		}
+		if len(m.files) == 0 {
+			return nil
+		}
+	}
 	vh := m.viewHeight()
 	switch key {
 	case "q":
@@ -278,23 +305,17 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 		return m.openEditor(edNew, nil, 0)
 	case "C":
 		m.openList(ovComments)
+	case "R":
+		m.openSummary(m.lastThreadAt(m.curPos()))
+	case "D":
+		m.inspect(m.lastThreadAt(m.curPos()), true)
 	case "r":
 		if c := m.lastThreadAt(m.curPos()); c != nil {
 			return m.openEditor(edReply, c, 0)
 		}
 		m.setStatus("no thread on this line: c starts one", false)
 	case "e":
-		c := m.lastThreadAt(m.curPos())
-		if c == nil {
-			m.setStatus("no thread on this line", false)
-			return nil
-		}
-		for i := len(c.Thread) - 1; i >= 0; i-- {
-			if c.Thread[i].Role != review.RoleAssistant {
-				return m.openEditor(edEdit, c, i)
-			}
-		}
-		m.setStatus("nothing of yours to edit in "+c.ID, false)
+		return m.editThread(m.lastThreadAt(m.curPos()))
 	case "d":
 		if c := m.lastThreadAt(m.curPos()); c != nil {
 			m.pendingDelete, m.overlay = c, ovDelete
@@ -307,16 +328,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 			m.setStatus("no thread on this line", false)
 			return nil
 		}
-		if c.Status == review.CommentResolved {
-			c.Status = review.CommentPending
-			m.setStatus(c.ID+" reopened", false)
-		} else {
-			c.Status = review.CommentResolved
-			m.setStatus(c.ID+" resolved", false)
-		}
-		c.UpdatedAt = m.now()
-		m.reindex(m.fileOf(c))
-		m.persist()
+		m.toggleResolved(c)
 	case "z":
 		m.toggleFold(m.curPos().File)
 	case "Z":
@@ -441,4 +453,31 @@ func (m *Model) commentWithKind(kind review.Kind) tea.Cmd {
 		m.editor.kind = kind
 	}
 	return cmd
+}
+
+func (m *Model) editThread(c *review.Comment) tea.Cmd {
+	if c == nil {
+		m.setStatus("no thread on this line", false)
+		return nil
+	}
+	for i := len(c.Thread) - 1; i >= 0; i-- {
+		if c.Thread[i].Role != review.RoleAssistant {
+			return m.openEditor(edEdit, c, i)
+		}
+	}
+	m.setStatus("nothing of yours to edit in "+c.ID, false)
+	return nil
+}
+
+func (m *Model) toggleResolved(c *review.Comment) {
+	if c.Status == review.CommentResolved {
+		c.Status = review.CommentPending
+		m.setStatus(c.ID+" reopened", false)
+	} else {
+		c.Status = review.CommentResolved
+		m.setStatus(c.ID+" resolved", false)
+	}
+	c.UpdatedAt = m.now()
+	m.reindex(m.fileOf(c))
+	m.persist()
 }

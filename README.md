@@ -49,6 +49,9 @@ whole line.
 - **LLM-ready JSON** in `.rvw/review.json` (git-ignored automatically), with the
   exact code each comment refers to and built-in instructions for the reader.
   Replies an LLM appends to a thread show up inline the next time you open rvw.
+- **Review replies from the summary.** Select a comment, step through the
+  changes attached to one reply at a time, then resolve it or ask a follow-up.
+  This works even after a fix removes the original line from the diff.
 - **Comments follow the code.** When lines move, comments move with them; when the
   code is gone they are shown as *outdated* with the snapshot they were made on.
 - One file at a time (`←`/`→` to switch, `a` for all files), soft wrapping (or
@@ -136,7 +139,8 @@ A git ref named `comments` or `version` would collide with these; use
 | `z` / `Z` | fold the file / all files |
 | `o` / `O` | show or fold removed lines that have no counterpart (here / everywhere) |
 | `w` | toggle wrapping; `h`/`l` scroll when not wrapping |
-| `f` / `C` | file list / comment list (type to filter) |
+| `f` / `C` | file list / comment list (type to filter, `tab` to inspect a comment) |
+| `R` / `D` | review summary / inspect the thread on this line and its reply diffs |
 | `S` | submit the review: confirm all pending comments |
 | `E`, `ctrl+x` | save a snapshot: diff + comments + this exact screen (`ctrl+x` works anywhere, even while typing a comment) |
 | `?` | help |
@@ -169,8 +173,10 @@ opening a file are saved back to it.
 
 After a review, point your assistant at the file:
 
-> Read `.rvw/review.json` and address the review. Answer questions by
-> appending a reply to the comment's thread.
+> Read `.rvw/review.json` and address the review. Append an assistant reply
+> to each comment you address. For every fix, include all changes made for
+> that reply as unified diff strings in the message's `diffs` array.
+> Leave the thread status for me to decide.
 
 The file explains itself (`instructions`), but in short:
 
@@ -202,8 +208,53 @@ The file explains itself (`instructions`), but in short:
 }
 ```
 
-Run `rvw` again to read the replies in place, resolve threads (`x`) or answer
-back (`r`).
+### Attaching changes to a reply
+
+Each assistant message can include a `diffs` array. For example, a reply that
+changes a default and its test could look like this.
+
+```json
+{
+  "author": "assistant",
+  "role": "assistant",
+  "body": "Set the default timeout to 30 seconds and updated its test.",
+  "created_at": "2026-12-15T14:00:00Z",
+  "diffs": [
+    "--- a/client.go\n+++ b/client.go\n@@ -12 +12 @@\n-const timeout = 0\n+const timeout = 30",
+    "--- a/client_test.go\n+++ b/client_test.go\n@@ -21 +21 @@\n-want := 0\n+want := 30"
+  ]
+}
+```
+
+Use the files immediately before and after that reply's edits. Include every
+affected file and leave unrelated work out. The top-level `patch` still holds
+the review's original diff in self-contained files. Text-only answers can
+omit `diffs`. Fenced `diff` or `patch` blocks in an assistant's `body` work too.
+
+### Reviewing the answer
+
+Reopen `rvw` after the assistant saves its replies. Reviews with assistant
+replies open on the summary, even with a clean working tree. Press `R` from
+the main diff to see the cards at any time. Saved snapshots restore their
+recorded screen.
+
+| Key | In the summary or an open card |
+| --- | --- |
+| `j` / `k`, `↓` / `↑` | select a card, or scroll inside an open card |
+| `enter` or click | inspect a card, starting with the latest reply that has diffs |
+| `→` / `←`, `n` / `p` | next / previous change within this reply |
+| `tab` / `shift+tab` | cycle between replies with diffs on this comment |
+| `t` | switch between the change and the full conversation with the original selection |
+| `}` / `{` | next / previous comment |
+| `x` | resolve or reopen the selected thread |
+| `r` / `e` / `d` | reply, edit your last message or delete the selected thread |
+| `f` | jump to the original location when available |
+| `esc` | return to the cards, then to the main diff |
+
+Each change shows one hunk, with its file, line numbers and word highlights.
+Incomplete snippets stay readable as supplied. These are snapshots provided
+by the assistant. rvw neither applies them nor checks them against your files.
+Use `D` on a thread in the main diff to inspect the same changes in place.
 
 ## Development
 

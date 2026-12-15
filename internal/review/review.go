@@ -28,8 +28,14 @@ const Instructions = `This is a code review produced with rvw on the output of "
 	`reviewer selected. "kind" is the reviewer's intent: "issue" must be fixed, "suggestion" ` +
 	`proposes a change, "question" asks for clarification and expects an answer, "nit" is ` +
 	`minor, "comment" is general feedback. "thread" is the conversation, oldest first. ` +
-	`To answer, append a message with "role": "assistant" to the comment's thread (keep the ` +
-	`other fields untouched); rvw shows replies inline next time the reviewer opens the diff. ` +
+	`To answer, append a message with "role": "assistant", "author", "body" and an RFC 3339 ` +
+	`"created_at" to that comment's thread. Keep other fields and statuses untouched. ` +
+	`If you changed code, include "diffs" on that message, an array of unified diff strings. ` +
+	`Include ALL and ONLY the edits made for this reply, relative to the files immediately ` +
+	`before your edits. Use one small block per change, with --- a/path, +++ b/path, ` +
+	`accurate @@ -old,count +new,count @@ headers and context, - and + lines. Include all ` +
+	`affected files, even outside the original diff. Omit diffs for text-only replies. ` +
+	`The reviewer can step through these blocks in rvw. They are never applied by rvw. ` +
 	`Comments with "status": "resolved" need no action; "outdated": true means the code no ` +
 	`longer appears in the diff. When present, "patch" is the full diff the review was made ` +
 	`on and "view" is the reviewer's screen state (cursor, open dialogs, terminal).`
@@ -125,6 +131,7 @@ type Message struct {
 	Author    string    `json:"author"`
 	Role      string    `json:"role"`
 	Body      string    `json:"body"`
+	Diffs     []string  `json:"diffs,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }

@@ -141,6 +141,7 @@ type Model struct {
 	top                      int
 	needLayout               bool
 
+	summary       *summaryState
 	editor        *editor
 	overlay       overlay
 	list          listState
@@ -216,6 +217,11 @@ func New(cfg Config) *Model {
 	}
 	if n := len(m.anchors.Detached); n > 0 {
 		m.setStatus(plural(n, "comment")+" target files outside this diff (C lists them)", false)
+	}
+	if cfg.View == nil && len(m.rev.Comments) > 0 {
+		if len(m.files) == 0 || m.rev.Summary != "" || hasAssistantReply(m.rev) {
+			m.openSummary(nil)
+		}
 	}
 	m.dirtyAll()
 	return m
@@ -716,4 +722,15 @@ func (m *Model) extendSelection(dir int) {
 	m.cursor = next
 	m.ensureVisible()
 	m.setStatus("selecting: c (or 1-5) comments on the range, esc cancels", false)
+}
+
+func hasAssistantReply(r *review.Review) bool {
+	for _, c := range r.Comments {
+		for _, msg := range c.Thread {
+			if msg.Role == review.RoleAssistant {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -23,7 +23,7 @@ func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors
 	}
 	threads := func(pos review.Position, indent int) error {
 		for _, c := range anchors.At[pos] {
-			if err := emit(r.Thread(ThreadView{Comment: c, Now: now}, indent, o)...); err != nil {
+			if err := emit(r.Thread(ThreadView{Comment: c, Now: now, Print: true}, indent, o)...); err != nil {
 				return err
 			}
 		}

@@ -23,13 +23,14 @@ type ViewState struct {
 	Expanded []*Anchor `json:"expanded,omitempty"`
 	// Overlay is the open dialog: help, files, comments, submit, quit or
 	// delete.
-	Overlay   string       `json:"overlay,omitempty"`
-	Filter    string       `json:"filter,omitempty"`
-	ListIndex int          `json:"list_index,omitempty"`
-	Target    string       `json:"target,omitempty"`
-	Editor    *EditorState `json:"editor,omitempty"`
-	Submit    *SubmitState `json:"submit,omitempty"`
-	Status    string       `json:"status,omitempty"`
+	Overlay   string        `json:"overlay,omitempty"`
+	Filter    string        `json:"filter,omitempty"`
+	ListIndex int           `json:"list_index,omitempty"`
+	Target    string        `json:"target,omitempty"`
+	Summary   *SummaryState `json:"summary,omitempty"`
+	Editor    *EditorState  `json:"editor,omitempty"`
+	Submit    *SubmitState  `json:"submit,omitempty"`
+	Status    string        `json:"status,omitempty"`
 	// Terminal records the environment the snapshot was taken in (TERM,
 	// COLORTERM, color profile, ...), which matters for rendering issues.
 	Terminal map[string]string `json:"terminal,omitempty"`
@@ -70,4 +71,17 @@ func (r *Review) Find(id string) *Comment {
 		}
 	}
 	return nil
+}
+
+// SummaryState identifies a selected card and, optionally, a change within
+// one message. Message is a thread index, not a reply number.
+type SummaryState struct {
+	Comment string `json:"comment"`
+	Offset  int    `json:"offset,omitempty"`
+	Detail  bool   `json:"detail,omitempty"`
+	Inline  bool   `json:"inline,omitempty"`
+	Thread  bool   `json:"thread,omitempty"`
+	Message int    `json:"message,omitempty"`
+	Block   int    `json:"block,omitempty"`
+	Top     int    `json:"top,omitempty"`
 }

@@ -92,6 +92,12 @@ func (m *Model) updateList(k tea.KeyPressMsg) tea.Cmd {
 			m.filterList()
 		}
 		return nil
+	case "tab":
+		if m.overlay == ovComments && len(l.items) > 0 {
+			m.overlay = ovNone
+			m.inspect(m.rev.Comments[l.items[l.cursor]], true)
+		}
+		return nil
 	case "enter":
 		if len(l.items) == 0 {
 			return nil
@@ -344,7 +350,11 @@ func (m *Model) listView() []string {
 		}
 		b.Spans(spans...)
 	}
-	b.Bottom([]render.Span{span("↑/↓ move · enter go · esc close", render.Style{Fg: t.Dim})})
+	hint := "↑/↓ move · enter go · esc close"
+	if m.overlay == ovComments {
+		hint = "↑/↓ move · enter go · tab inspect · esc close"
+	}
+	b.Bottom([]render.Span{span(hint, render.Style{Fg: t.Dim})})
 	return b.Rows()
 }
 
@@ -422,7 +432,8 @@ var helpSections = []struct {
 		{"]/[", "next / previous file header"},
 		{"}/{", "next / previous comment"},
 		{"f", "file list"},
-		{"C", "all comments"},
+		{"C", "all comments (tab inspects the selected thread)"},
+		{"R / D", "review summary / inspect the thread on this line"},
 	}},
 	{"Review", [][2]string{
 		{"c enter", "comment on line (replies when a thread exists; on a file header: file comment)"},
@@ -456,6 +467,24 @@ func (m *Model) helpView() []string {
 	t := m.r.Theme
 	b := m.r.NewPanel(max(min(m.width-6, 86), 40), t.Accent, t.Accent, true)
 	b.Top([]render.Span{span("rvw keys", render.Style{Fg: t.Accent, Bold: true})}, nil)
+	if m.summary != nil {
+		for _, line := range []string{
+			"↑/↓ or j/k    select a card or scroll a reply",
+			"enter         inspect card or switch thread / changes",
+			"←/→ or p/n    previous / next change in this reply",
+			"tab/shift+tab cycle replies with diffs",
+			"{ / }         previous / next comment",
+			"x             resolve or reopen the selected thread",
+			"r / e / d     reply / edit your message / delete thread",
+			"f             go to the original file and line",
+			"esc / R       back / return to the main diff",
+			"S / q         submit / quit",
+		} {
+			b.Text(line, render.Style{})
+		}
+		b.Bottom([]render.Span{span("any key closes", render.Style{Fg: t.Dim})})
+		return b.Rows()
+	}
 	for i, s := range helpSections {
 		if i > 0 {
 			b.Blank()

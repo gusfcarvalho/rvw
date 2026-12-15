@@ -23,22 +23,19 @@ func (m *Model) View() tea.View {
 	if m.width == 0 || m.height == 0 {
 		return v
 	}
-	if m.needLayout {
+	if m.needLayout && m.summary == nil {
 		m.layout()
 	}
-	lines := make([]string, 0, m.height)
-	lines = append(lines, m.topBar())
-	cache := map[cacheKey][]string{}
-	vh := m.viewHeight()
-	for i := range vh {
-		if ri := m.top + i; ri < len(m.rows) {
-			lines = append(lines, m.rowText(ri, cache))
-		} else {
-			lines = append(lines, "")
-		}
+	var lines []string
+	if m.summary != nil {
+		lines = m.summaryView()
+	} else {
+		lines = m.diffView()
 	}
-	lines = append(lines, m.statusBar())
 	content := strings.Join(lines, "\n")
+	if m.summary != nil && m.editor != nil {
+		content = m.composite(content, m.editorView())
+	}
 
 	var box []string
 	switch m.overlay {
@@ -58,6 +55,22 @@ func (m *Model) View() tea.View {
 	}
 	v.SetContent(content)
 	return v
+}
+
+func (m *Model) diffView() []string {
+	lines := make([]string, 0, m.height)
+	lines = append(lines, m.topBar())
+	cache := map[cacheKey][]string{}
+	vh := m.viewHeight()
+	for i := range vh {
+		if ri := m.top + i; ri < len(m.rows) {
+			lines = append(lines, m.rowText(ri, cache))
+		} else {
+			lines = append(lines, "")
+		}
+	}
+	lines = append(lines, m.statusBar())
+	return lines
 }
 
 // composite draws a centered box over the base content.
@@ -224,6 +237,35 @@ func (m *Model) statusBar() string {
 		key("ctrl+s", "save")
 		key("tab", "kind")
 		key("esc", "cancel")
+	case m.summary != nil:
+		if d := m.summary.detail; d == nil {
+			key("↑↓", "card")
+			key("enter", "inspect")
+		} else {
+			if len(d.changes) > 0 {
+				key("←→", "change")
+				if len(d.messages) > 1 {
+					key("tab", "reply")
+				}
+				if d.thread {
+					key("D", "diff")
+				} else {
+					key("t", "thread")
+				}
+			}
+			key("↑↓", "scroll")
+		}
+		if m.rev.Comments[m.summary.index].Status == review.CommentResolved {
+			key("x", "reopen")
+		} else {
+			key("x", "resolve")
+		}
+		key("r", "reply")
+		if len(m.files) > 0 || m.summary.detail != nil {
+			key("esc", "back")
+		}
+		key("?", "help")
+		key("q", "quit")
 	case m.selStart >= 0:
 		left = append(left, span(" VISUAL ", render.Style{Fg: t.PanelBg, Bg: t.Accent, Bold: true}))
 		key("c 1-5", "comment on range")
@@ -234,12 +276,15 @@ func (m *Model) statusBar() string {
 		key("1-5", "kind")
 		key("v/⇧↑↓", "select")
 		key("←/→", "file")
+		if len(m.rev.Comments) > 0 {
+			key("R", "summary")
+		}
 		key("S", "submit")
 		key("?", "help")
 		key("q", "quit")
 	}
 	var right []render.Span
-	if p := m.curPos(); p.File >= 0 {
+	if p := m.curPos(); m.summary == nil && p.File >= 0 {
 		loc := "header"
 		if l := m.lineAt(p); l != nil {
 			side, no := review.LineSide(l)

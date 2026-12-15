@@ -69,6 +69,7 @@ Keys (press ? in the viewer for the full list):
   j/k ↑/↓  move              c / enter  comment (or reply)    S  submit review
   ←/→      prev/next file    1 … 5      comment, question, issue, suggestion, nit
   n/p      next/prev hunk    v ⇧↑/⇧↓    select lines          q  quit
+  R        review summary    D          inspect reply changes
   o/O      show removed lines with no counterpart (here/all)`
 
 func newRootCmd() *cobra.Command {
@@ -186,7 +187,7 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	case o.stdin || (len(gitArgs) == 1 && gitArgs[0] == "-") ||
 		(len(gitArgs) == 0 && interactive && !isTerminal(os.Stdin) && stdinIsPipe()):
 		src = fromStdin
-	case o.reviewFile != "" && stored != nil && stored.Patch != "" && len(gitArgs) == 0:
+	case o.reviewFile != "" && stored != nil && (stored.Patch != "" || stored.View != nil) && len(gitArgs) == 0:
 		src = fromFile
 	case o.open != "" && len(gitArgs) == 0:
 		// A plain review file: show the same diff it was made on.
@@ -239,7 +240,7 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	case !interactive:
 		return printDiff(o, files, rev, stdout)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(rev.Comments) == 0 {
 		if src == fromGit && len(gitArgs) == 0 {
 			fmt.Fprintln(stderr, "rvw: no unstaged changes (try rvw --cached, rvw HEAD or rvw main...HEAD)")
 		} else {

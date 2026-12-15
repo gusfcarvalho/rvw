@@ -16,7 +16,11 @@ type ThreadView struct {
 	Comment *review.Comment
 	// Focused threads (cursor on their anchor) get a highlighted border.
 	Focused bool
-	Now     time.Time
+	// Expanded shows the original selection and the full conversation, even when resolved.
+	Expanded bool
+	// Print includes the attached diffs instead of a navigation hint.
+	Print bool
+	Now   time.Time
 }
 
 // BoxWidth is the width of a thread box drawn after indent columns.
@@ -213,7 +217,7 @@ func (r *Renderer) Thread(v ThreadView, indent int, o Options) []string {
 	c := v.Comment
 	kc := t.KindColor(c.Kind)
 
-	if c.Status == review.CommentResolved {
+	if c.Status == review.CommentResolved && !v.Expanded {
 		first := ""
 		if len(c.Thread) > 0 {
 			first, _, _ = strings.Cut(strings.TrimSpace(c.Thread[0].Body), "\n")
@@ -250,8 +254,8 @@ func (r *Renderer) Thread(v ThreadView, indent int, o Options) []string {
 	}
 	b.Top(title, []Span{{c.ID, Style{Fg: t.Dim}}})
 
-	if c.Outdated && len(c.Code) > 0 {
-		b.Text(fmt.Sprintf("was at %s:", c.Location()), Style{Fg: t.Dim, Italic: true})
+	if (v.Expanded || c.Outdated) && len(c.Code) > 0 {
+		b.Text("Original selection · "+c.Location(), Style{Fg: t.Dim, Italic: true})
 		for _, l := range c.Code {
 			s := Style{Fg: t.Dim}
 			switch {
@@ -260,12 +264,17 @@ func (r *Renderer) Thread(v ThreadView, indent int, o Options) []string {
 			case strings.HasPrefix(l, "-"):
 				s.Fg = t.DelSign
 			}
+			if v.Expanded {
+				b.Text(l, s)
+				continue
+			}
 			l = ansi.Truncate(strings.ReplaceAll(l, "\t", "    "), b.Inner(), "…")
 			b.Raw(s.Render(l), ansi.StringWidth(l))
 		}
 		b.Separator(nil, nil)
 	}
 
+	replyNumber := 0
 	for i, m := range c.Thread {
 		meta := []Span{{authorName(m), r.authorStyle(m)}}
 		if rt := RelTime(m.CreatedAt, v.Now); rt != "" {
@@ -288,10 +297,30 @@ func (r *Renderer) Thread(v ThreadView, indent int, o Options) []string {
 			}
 			b.Raw(sb.String(), w)
 		}
-		b.Text(strings.TrimRight(m.Body, "\n "), Style{})
+		body, blocks := m.Content()
+		if body != "" {
+			b.Text(strings.TrimRight(body, "\n "), Style{})
+		}
+		if v.Print {
+			for _, block := range blocks {
+				b.Text(block, Style{Fg: t.HunkFg})
+			}
+		} else if n := len(blocks); n > 0 {
+			label := "1 diff block"
+			if n > 1 {
+				label = fmt.Sprintf("%d diff blocks", n)
+			}
+			replyNumber++
+			if v.Expanded {
+				label = fmt.Sprintf("Reply %d · %s", replyNumber, label)
+			} else {
+				label = "D  " + label
+			}
+			b.Spans(Span{label, Style{Fg: t.Accent, Bold: true}})
+		}
 	}
 	var hint []Span
-	if v.Focused {
+	if v.Focused && !v.Expanded {
 		hint = []Span{{"r reply · e edit · d delete · x resolve", Style{Fg: t.Dim}}}
 	}
 	b.Bottom(hint)
