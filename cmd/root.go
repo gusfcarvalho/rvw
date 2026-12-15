@@ -24,24 +24,25 @@ import (
 )
 
 type options struct {
-	reviewFile string
-	print      bool
-	color      string
-	noColor    bool
-	theme      string
-	noMouse    bool
-	noWrap     bool
-	tabWidth   int
-	stdin      bool
-	reviewer   string
-	open       string
-	export     string
-	screen     bool
-	size       string
-	allRemoved bool
-	allFiles   bool
-	help       bool
-	version    bool
+	reviewFile  string
+	print       bool
+	color       string
+	noColor     bool
+	theme       string
+	noMouse     bool
+	noWrap      bool
+	noUntracked bool
+	tabWidth    int
+	stdin       bool
+	reviewer    string
+	open        string
+	export      string
+	screen      bool
+	size        string
+	allRemoved  bool
+	allFiles    bool
+	help        bool
+	version     bool
 }
 
 const longHelp = `rvw is a drop-in replacement for "git diff" built for reviewing.
@@ -51,6 +52,9 @@ interactive viewer: changed words are underlined, and you can leave comments
 on any line, range of lines or file. Comments are saved (as you go) to a JSON
 file, by default .rvw/review.json at the repository root, written so an LLM
 can read it and act on it; it can also reply inside the threads.
+
+Working tree reviews include non-ignored untracked files as additions.
+Use --no-untracked for tracked files only. The Git index stays unchanged.
 
 Any argument rvw does not know is passed to git diff, so everything you do
 with git diff works: rvw main...HEAD, rvw --cached, rvw HEAD~3 -- docs/.
@@ -106,6 +110,7 @@ func newRootCmd() *cobra.Command {
 	f.StringVar(&o.theme, "theme", "auto", "color theme: auto, dark, light")
 	f.BoolVar(&o.noMouse, "no-mouse", false, "disable mouse support (keeps native text selection)")
 	f.BoolVar(&o.noWrap, "no-wrap", false, "start with long lines truncated instead of wrapped")
+	f.BoolVar(&o.noUntracked, "no-untracked", false, "exclude untracked files from working tree reviews")
 	f.IntVar(&o.tabWidth, "tab-width", 4, "tab width")
 	f.BoolVar(&o.stdin, "stdin", false, "read the diff from stdin instead of running git diff")
 	f.StringVar(&o.reviewer, "reviewer", "", "reviewer name (default: git config user.name)")
@@ -192,6 +197,7 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	case o.open != "" && len(gitArgs) == 0:
 		// A plain review file: show the same diff it was made on.
 		gitArgs = stored.DiffArgs
+		o.noUntracked = o.noUntracked || stored.NoUntracked
 	}
 
 	var patch string
@@ -204,7 +210,11 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	case fromFile:
 		patch = stored.Patch
 	default:
-		patch, err = gitx.Diff(gitArgs)
+		if o.noUntracked {
+			patch, err = gitx.Diff(gitArgs)
+		} else {
+			patch, err = gitx.DiffWithUntracked(gitArgs, path, o.export)
+		}
 	}
 	if err != nil {
 		return err
@@ -242,7 +252,7 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	}
 	if len(files) == 0 && len(rev.Comments) == 0 {
 		if src == fromGit && len(gitArgs) == 0 {
-			fmt.Fprintln(stderr, "rvw: no unstaged changes (try rvw --cached, rvw HEAD or rvw main...HEAD)")
+			fmt.Fprintln(stderr, "rvw: no changes to review (try rvw --cached, rvw HEAD or rvw main...HEAD)")
 		} else {
 			fmt.Fprintln(stderr, "rvw: no changes")
 		}
@@ -331,6 +341,7 @@ func prepareReview(o *options, rev *review.Review, gitArgs []string, src diffSou
 	rev.Branch = gitx.Branch()
 	rev.HeadCommit = gitx.HeadCommit()
 	rev.View = nil
+	rev.NoUntracked = src == fromGit && o.noUntracked
 	if src == fromStdin {
 		// Keep the diff: it cannot be produced again.
 		rev.DiffArgs = []string{}

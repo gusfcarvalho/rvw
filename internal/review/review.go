@@ -21,6 +21,7 @@ const SchemaVersion = 1
 // Instructions is embedded in every review file so a reader needs no other
 // documentation to act on it.
 const Instructions = `This is a code review produced with rvw on the output of "diff_command". ` +
+	`Working tree reviews also include non-ignored untracked files as additions unless "no_untracked" is true. ` +
 	`Each entry in "comments" targets a file of that diff. "side" is "new" for lines of the ` +
 	`changed file (diff lines starting with "+" or " "), "old" for removed lines (starting ` +
 	`with "-"), or "file" for comments about the whole file. "line" (and "start_line" for ` +
@@ -215,6 +216,7 @@ type Review struct {
 	HeadCommit   string     `json:"head_commit,omitempty"`
 	DiffArgs     []string   `json:"diff_args"`
 	DiffCommand  string     `json:"diff_command"`
+	NoUntracked  bool       `json:"no_untracked,omitempty"`
 	Reviewer     string     `json:"reviewer"`
 	Status       Status     `json:"status"`
 	Verdict      Verdict    `json:"verdict,omitempty"`

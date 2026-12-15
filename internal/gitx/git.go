@@ -24,7 +24,12 @@ func DiffCommand(args []string) []string {
 
 // Diff runs `git diff` with the given arguments and returns the patch.
 func Diff(args []string) (string, error) {
-	cmd := exec.Command("git", append(append([]string{}, diffBase...), args...)...)
+	return runDiff(args, nil)
+}
+
+func runDiff(args, env []string) (string, error) {
+	cmd := exec.Command("git", DiffCommand(args)[1:]...)
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

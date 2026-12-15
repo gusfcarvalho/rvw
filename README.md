@@ -37,6 +37,9 @@ whole line.
   shown right above its rewritten version (with word highlights), lines that are
   the same on both sides become context again, and removed text with no
   counterpart in the new text is folded into a single row (`o` to show it).
+- **Untracked files** appear as additions in working tree reviews. Git's
+  ignore rules and path filters apply. You can review and comment on new files
+  without staging them.
 - **Everything `git diff` accepts**: `rvw main...HEAD`, `rvw --cached`,
   `rvw HEAD~3 -- docs/`, `rvw --no-index a b`, `git diff | rvw`. Output formats
   rvw does not render (`--stat`, `--name-only`, `--word-diff`, …) go straight to git.
@@ -79,13 +82,25 @@ Optionally make it a git subcommand: `git config --global alias.rv '!rvw'`.
 ## Usage
 
 ```sh
-rvw                      # unstaged changes, like git diff
+rvw                      # unstaged changes and untracked files
+rvw --no-untracked       # tracked changes only, like git diff
 rvw --cached             # staged changes
 rvw main...HEAD          # a branch against main
 rvw HEAD~1 -- cmd/       # any git diff arguments
 gh pr diff 42 | rvw      # a diff from stdin
 rvw --print | less -R    # non-interactive, colored
 ```
+
+Working tree reviews such as `rvw`, `rvw HEAD` and `rvw -- docs/` include
+untracked files by default. This also applies to printing, snapshots and
+exports, so check for private files before sharing. The index and staged
+changes stay untouched. rvw skips ignored files, nested repositories, its
+own `.rvw/` directory and the active review and export files when collecting
+untracked files.
+
+Staged reviews, comparisons between commits, `--no-index`, piped patches
+and saved diffs keep their original scope. Git handles output formats such
+as `--stat` and `--name-only` directly.
 
 rvw's own flags (everything else is passed to `git diff`):
 
@@ -96,6 +111,7 @@ rvw's own flags (everything else is passed to `git diff`):
 | `--color[=auto\|always\|never]`, `--no-color` | colors when printing |
 | `--theme auto\|dark\|light` | color theme (auto asks the terminal) |
 | `--no-wrap` | start with long lines truncated |
+| `--no-untracked` | exclude untracked files from working tree reviews |
 | `--all-files` | show all files in one scroll instead of one at a time |
 | `--all-removed` | show removed lines with no counterpart instead of folding them |
 | `--no-mouse` | disable mouse (keeps native text selection) |
