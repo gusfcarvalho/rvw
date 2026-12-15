@@ -131,3 +131,17 @@ func TestPartialMarkdownDiagram(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpIncludesReplyKeys(t *testing.T) {
+	cmd := newRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(out.String()), " ")
+	if !strings.Contains(help, "t switch between the conversation and the diff") || !strings.Contains(help, "tab/shift+tab") {
+		t.Fatal(out.String())
+	}
+}

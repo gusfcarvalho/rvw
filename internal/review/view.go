@@ -25,6 +25,7 @@ type ViewState struct {
 	// Overlay is the open dialog: help, files, comments, submit, quit or
 	// delete.
 	Overlay   string        `json:"overlay,omitempty"`
+	HelpTop   int           `json:"help_top,omitempty"`
 	Filter    string        `json:"filter,omitempty"`
 	ListIndex int           `json:"list_index,omitempty"`
 	Target    string        `json:"target,omitempty"`

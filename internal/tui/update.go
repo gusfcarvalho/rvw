@@ -52,7 +52,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.submit.ta, cmd = m.submit.ta.Update(msg)
 		}
 	case tea.MouseWheelMsg:
-		if m.overlay == ovNone && m.summary != nil && m.editor == nil {
+		if m.overlay == ovHelp {
+			switch msg.Mouse().Button {
+			case tea.MouseWheelUp:
+				m.helpTop -= 3
+			case tea.MouseWheelDown:
+				m.helpTop += 3
+			}
+		} else if m.overlay == ovNone && m.summary != nil && m.editor == nil {
 			switch msg.Mouse().Button {
 			case tea.MouseWheelUp:
 				m.summaryWheel(-1)
@@ -134,7 +141,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	}
 	switch m.overlay {
 	case ovHelp:
-		m.overlay = ovNone
+		m.updateHelp(key)
 		return nil
 	case ovFiles, ovComments:
 		return m.updateList(k)
@@ -224,7 +231,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 			m.selStart = -1
 		}
 	case "?":
-		m.overlay = ovHelp
+		m.overlay, m.helpTop = ovHelp, 0
 	case "j", "down":
 		m.step(1)
 	case "k", "up":

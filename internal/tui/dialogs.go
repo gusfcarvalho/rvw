@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
@@ -418,90 +419,158 @@ func (m *Model) commentItem(ci int) []render.Span {
 	}
 }
 
-var helpSections = []struct {
+type helpSection struct {
 	title string
 	keys  [][2]string
-}{
+}
+
+var replyKeys = helpSection{"Inside a reply with diffs", [][2]string{
+	{"t", "switch between the conversation and the diff"},
+	{"←/→ or p/n", "previous / next change in this reply"},
+	{"tab/shift+tab", "next / previous reply with diffs"},
+	{"enter or D", "same as t"},
+}}
+
+var summaryHelp = []helpSection{
+	{"Summary cards", [][2]string{
+		{"↑/↓ or k/j", "select a card (tab and shift+tab also work)"},
+		{"enter, D, →", "open the selected comment and its latest reply diff"},
+	}},
+	replyKeys,
+	{"Review", [][2]string{
+		{"↑/↓ or k/j", "scroll an open comment"},
+		{"space/b", "page down / up"},
+		{"g/G", "top / bottom"},
+		{"{ / }", "previous / next comment"},
+		{"x", "resolve or reopen the selected thread"},
+		{"r / e / d", "reply / edit your message / delete thread"},
+		{"f", "go to the original file and line if available"},
+		{"P", "pretty view / original source"},
+		{"esc / R", "back / return to the main diff"},
+		{"E or ctrl+x", "save a snapshot"},
+		{"S / q", "submit / quit"},
+	}},
+}
+
+var helpSections = []helpSection{
+	{"Review replies", [][2]string{
+		{"R", "open the summary, then press enter on a card"},
+		{"D", "inspect the thread and reply diffs on this line"},
+	}},
+	replyKeys,
 	{"Navigate", [][2]string{
-		{"j/k ↓/↑", "next / previous line"},
+		{"j/k or ↓/↑", "next / previous line"},
 		{"ctrl+d/u", "half page down / up"},
 		{"space/b", "page down / up"},
 		{"g/G", "top / bottom"},
 		{"n/p", "next / previous hunk"},
-		{"←/→ tab", "next / previous file (back where you were in it)"},
+		{"←/→", "previous / next file"},
+		{"tab/shift+tab", "next / previous file"},
 		{"]/[", "next / previous file header"},
 		{"}/{", "next / previous comment"},
 		{"f", "file list"},
-		{"C", "all comments (tab inspects the selected thread)"},
-		{"R / D", "review summary / inspect the thread on this line"},
+		{"C", "comment list (tab inspects the selected thread)"},
 	}},
 	{"Review", [][2]string{
-		{"c enter", "comment on line (replies when a thread exists; on a file header: file comment)"},
-		{"1 … 5", "new comment of a kind: 1 comment, 2 question, 3 issue, 4 suggestion, 5 nit"},
-		{"v", "start/stop a range selection, then c (or 1-5) to comment on it"},
-		{"⇧↑/⇧↓ J/K", "select lines (ctrl/cmd/alt+↑↓ too, where the terminal sends them)"},
-		{"r", "reply to the thread on this line"},
-		{"e", "edit your last message in the thread"},
-		{"d", "delete the thread"},
-		{"x", "resolve / reopen the thread"},
-		{"m", "mark file as viewed (folds it)"},
-		{"A", "stage the current file with git add, even while folded"},
-		{"S", "submit review: confirm all pending comments"},
-		{"E ctrl+x", "save a snapshot: diff + comments + this screen (ctrl+x works anywhere)"},
+		{"c", "comment on a line or file header, or reply to a thread"},
+		{"enter", "comment or reply, fold a header, or reveal diagram source"},
+		{"1 … 5", "new comment, question, issue, suggestion or nit"},
+		{"v / esc", "toggle / cancel a range selection"},
+		{"⇧↑/⇧↓ or K/J", "extend selection, then press c or 1–5 to comment"},
+		{"ctrl/cmd/alt", "with ↑/↓ also extends selection where supported"},
+		{"r / e / d", "reply / edit your message / delete thread"},
+		{"x", "resolve or reopen the thread"},
+		{"m", "toggle viewed status (marking viewed folds and advances)"},
+		{"A", "stage the whole file, even when folded (enter confirms)"},
+		{"S", "submit the review and confirm pending comments"},
+		{"E or ctrl+x", "save a snapshot (ctrl+x works anywhere)"},
 	}},
 	{"View", [][2]string{
 		{"a", "one file at a time / all files"},
-		{"z / Z", "fold file / all files"},
-		{"o / O", "show or fold removed lines with no counterpart (here / everywhere)"},
+		{"z / Z", "fold or unfold the current file / all files"},
+		{"o / O", "toggle unpaired removed lines here / everywhere"},
 		{"P", "pretty view / original source"},
-		{"Y", "save diagram preview as an editable .excalidraw file"},
+		{"Y", "save the selected diagram as an editable .excalidraw file"},
 		{"w", "toggle line wrapping"},
-		{"h/l", "scroll horizontally (no wrap)"},
-		{"q", "quit (comments are saved as you go)"},
+		{"h/l", "scroll horizontally with wrapping off"},
+		{"q", "quit"},
 	}},
 	{"Editor", [][2]string{
-		{"ctrl+s", "save comment (also ctrl+enter / alt+enter)"},
-		{"tab", "change comment kind"},
-		{"esc", "cancel"},
+		{"ctrl+s", "save comment (also ctrl+enter or alt+enter)"},
+		{"tab", "change the kind of a new or original comment"},
+		{"esc", "cancel (press again to discard a draft)"},
 	}},
+}
+
+func (m *Model) helpHeight() int { return max(1, m.height-4) }
+
+func (m *Model) updateHelp(key string) {
+	switch key {
+	case "j", "down":
+		m.helpTop++
+	case "k", "up":
+		m.helpTop--
+	case "space", "pgdown", "ctrl+d":
+		m.helpTop += m.helpHeight()
+	case "b", "pgup", "ctrl+u":
+		m.helpTop -= m.helpHeight()
+	case "g", "home":
+		m.helpTop = 0
+	case "G", "end":
+		m.helpTop = math.MaxInt
+	default:
+		m.overlay = ovNone
+	}
 }
 
 func (m *Model) helpView() []string {
 	t := m.r.Theme
-	b := m.r.NewPanel(max(min(m.width-6, 86), 40), t.Accent, t.Accent, true)
+	b := m.r.NewPanel(max(12, min(m.width-2, 86)), t.Accent, t.Accent, true)
 	b.Top([]render.Span{span("rvw keys", render.Style{Fg: t.Accent, Bold: true})}, nil)
+	sections := helpSections
 	if m.summary != nil {
-		for _, line := range []string{
-			"↑/↓ or j/k    select a card or scroll a reply",
-			"enter         inspect card or switch thread / changes",
-			"←/→ or p/n    previous / next change in this reply",
-			"tab/shift+tab cycle replies with diffs",
-			"{ / }         previous / next comment",
-			"x             resolve or reopen the selected thread",
-			"r / e / d     reply / edit your message / delete thread",
-			"f             go to the original file and line",
-			"P             pretty view / original source",
-			"esc / R       back / return to the main diff",
-			"S / q         submit / quit",
-		} {
-			b.Text(line, render.Style{})
-		}
-		b.Bottom([]render.Span{span("any key closes", render.Style{Fg: t.Dim})})
-		return b.Rows()
+		sections = summaryHelp
 	}
-	for i, s := range helpSections {
+	for i, section := range sections {
 		if i > 0 {
 			b.Blank()
 		}
-		b.Spans(span(s.title, render.Style{Bold: true, Fg: t.Accent}))
-		for _, k := range s.keys {
-			b.Spans(span(fmt.Sprintf("  %-10s", k[0]), render.Style{Fg: t.Pending, Bold: true}), span(k[1], render.Style{}))
+		b.Spans(span(section.title, render.Style{Bold: true, Fg: t.Accent}))
+		for _, k := range section.keys {
+			key := render.Style{Fg: t.Pending, Bold: true}
+			const col = 15
+			if b.Inner() < col+14 || ansi.StringWidth(k[0]) >= col {
+				b.Text(k[0], key)
+				b.Text(k[1], render.Style{})
+				continue
+			}
+			label := k[0]
+			for line := range strings.SplitSeq(ansi.Wrap(k[1], b.Inner()-col, ""), "\n") {
+				pad := strings.Repeat(" ", col-ansi.StringWidth(label))
+				b.Spans(span(label+pad, key), span(line, render.Style{}))
+				label = ""
+			}
 		}
 	}
-	b.Blank()
-	b.Text("Comments are saved to "+m.cfg.ReviewPath+" as you type them, as pending drafts. Submitting confirms them.", render.Style{Fg: t.Dim})
-	b.Bottom([]render.Span{span("any key closes", render.Style{Fg: t.Dim})})
-	return b.Rows()
+	if m.summary == nil {
+		b.Blank()
+		b.Text("Drafts are saved to "+m.cfg.ReviewPath+" when you save a comment.", render.Style{Fg: t.Dim})
+	}
+	// Keep the title and navigation hints visible while the body scrolls.
+	body := b.Rows()[1:]
+	height := min(m.helpHeight(), len(body))
+	m.helpTop = max(0, min(m.helpTop, len(body)-height))
+	hint := "esc close"
+	if height < len(body) {
+		hint = fmt.Sprintf("↑↓ scroll · space/b page · esc close · %d–%d/%d", m.helpTop+1, m.helpTop+height, len(body))
+		if ansi.StringWidth(hint)+5 > b.Width() {
+			hint = "↑↓ scroll · esc close"
+		}
+	}
+	b.Bottom([]render.Span{span(hint, render.Style{Fg: t.Dim})})
+	rows := b.Rows()
+	visible := append([]string{rows[0]}, body[m.helpTop:m.helpTop+height]...)
+	return append(visible, rows[len(rows)-1])
 }
 
 func (m *Model) stageView() []string {

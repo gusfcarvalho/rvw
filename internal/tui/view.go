@@ -251,7 +251,7 @@ func (m *Model) statusBar() string {
 					key("tab", "reply")
 				}
 				if d.thread {
-					key("D", "diff")
+					key("t", "diff")
 				} else {
 					key("t", "thread")
 				}

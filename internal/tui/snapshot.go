@@ -109,6 +109,8 @@ func (m *Model) captureView() *review.ViewState {
 		}
 	}
 	switch m.overlay {
+	case ovHelp:
+		v.HelpTop = m.helpTop
 	case ovFiles, ovComments:
 		v.Filter, v.ListIndex = m.list.filter, m.list.cursor
 	case ovSubmit:
@@ -215,7 +217,7 @@ func (m *Model) restoreView(v *review.ViewState) {
 	}
 	switch v.Overlay {
 	case "help":
-		m.overlay = ovHelp
+		m.overlay, m.helpTop = ovHelp, v.HelpTop
 	case "quit":
 		m.overlay = ovQuit
 	case "files", "comments":

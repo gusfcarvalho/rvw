@@ -154,6 +154,7 @@ type Model struct {
 	summary       *summaryState
 	editor        *editor
 	overlay       overlay
+	helpTop       int
 	list          listState
 	submit        *submitState
 	pendingDelete *review.Comment

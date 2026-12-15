@@ -55,7 +55,7 @@ file, by default .rvw/review.json at the repository root, written so an LLM
 can read it and act on it; it can also reply inside the threads.
 
 Working tree reviews include non-ignored untracked files as additions.
-Use --no-untracked for tracked files only. The Git index stays unchanged.
+Use --no-untracked for tracked files only. Press A and confirm to stage a file.
 
 Any argument rvw does not know is passed to git diff, so everything you do
 with git diff works: rvw main...HEAD, rvw --cached, rvw HEAD~3 -- docs/.
@@ -71,12 +71,19 @@ review can be reopened anywhere, exactly as it was:
   rvw --open r.json --screen   print the saved screen without a terminal
 
 Keys (press ? in the viewer for the full list):
-  j/k ↑/↓  move              c / enter  comment (or reply)    S  submit review
+  j/k ↓/↑  move              c / enter  comment (or reply)    S  submit review
   ←/→      prev/next file    1 … 5      comment, question, issue, suggestion, nit
   n/p      next/prev hunk    v ⇧↑/⇧↓    select lines          q  quit
   P        pretty / source   Y          save diagram          A  stage file
   R        review summary    D          inspect reply changes
-  o/O      show removed lines with no counterpart (here/all)`
+  o/O      show removed lines with no counterpart (here/all)
+
+Review replies (R then enter on a card, or D on a commented line):
+  t              switch between the conversation and the diff
+  ←/→ or p/n     previous / next change in this reply
+  tab/shift+tab  next / previous reply with diffs
+  x              resolve or reopen the thread
+  esc            go back`
 
 func newRootCmd() *cobra.Command {
 	o := &options{}

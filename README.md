@@ -152,7 +152,8 @@ A git ref named `comments` or `version` would collide with these; use
 | `]`/`[` | next / previous file header |
 | `a` | one file at a time / all files |
 | `}`/`{` | next / previous comment |
-| `c`, `enter` | comment on the line (replies if it has a thread; on a header: file comment) |
+| `c` | comment on a line or file header, or reply to a thread |
+| `enter` | comment or reply on a line, fold or unfold a file header, or reveal diagram source |
 | `1` … `5` | new comment of a kind: comment, question, issue, suggestion, nit |
 | `v`, `shift+↑`/`shift+↓`, `J`/`K` | select a range of lines (`ctrl`/`cmd`/`alt`+arrows too, when the terminal passes them on); then `c` or `1`…`5` |
 | `r` / `e` / `d` / `x` | reply / edit / delete / resolve the thread on the line |
@@ -167,7 +168,8 @@ A git ref named `comments` or `version` would collide with these; use
 | `R` / `D` | review summary / inspect the thread on this line and its reply diffs |
 | `S` | submit the review: confirm all pending comments |
 | `E`, `ctrl+x` | save a snapshot: diff + comments + this exact screen (`ctrl+x` works anywhere, even while typing a comment) |
-| `?` | help |
+| `t` | switch between the conversation and the diff inside an open reply |
+| `?` | open help, scroll with `↑`/`↓` or `space`/`b`, close with `esc` |
 | `q` | quit (asks if comments are still pending) |
 
 In the comment editor: `ctrl+s` (or `ctrl+enter` / `alt+enter` where the
@@ -317,7 +319,7 @@ recorded screen.
 | `enter` or click | inspect a card, starting with the latest reply that has diffs |
 | `→` / `←`, `n` / `p` | next / previous change within this reply |
 | `tab` / `shift+tab` | cycle between replies with diffs on this comment |
-| `t` | switch between the change and the full conversation with the original selection |
+| `t`, `enter` or `D` | switch between the change and the full conversation with the original selection |
 | `}` / `{` | next / previous comment |
 | `x` | resolve or reopen the selected thread |
 | `r` / `e` / `d` | reply, edit your last message or delete the selected thread |
