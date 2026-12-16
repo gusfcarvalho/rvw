@@ -626,7 +626,7 @@ func (m *Model) foldedRun(p review.Position) (end int, folded bool) {
 	}
 	h := m.files[p.File].Hunks[p.Hunk]
 	end, ok := h.UnrelatedRun(p.Line)
-	if !ok || m.showUnrelated || m.expanded[p] || m.anchors.AnyIn(p.File, p.Hunk, p.Line, end) || m.formats[p.File].HasDiagram(h.Lines[p.Line:end]) {
+	if !ok || m.showUnrelated || m.expanded[p] || m.anchors.AnyIn(p.File, p.Hunk, p.Line, end) || m.formats[p.File].HasPreview(h.Lines[p.Line:end]) {
 		return end, false
 	}
 	return end, true

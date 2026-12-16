@@ -118,7 +118,7 @@ func newRootCmd() *cobra.Command {
 	f.BoolVar(&o.noColor, "no-color", false, "same as --color=never")
 	f.StringVar(&o.theme, "theme", "auto", "color theme: auto, dark, light")
 	f.BoolVar(&o.noMouse, "no-mouse", false, "disable mouse support (keeps native text selection)")
-	f.BoolVar(&o.noPretty, "no-pretty", false, "show original source without syntax colors or diagram previews")
+	f.BoolVar(&o.noPretty, "no-pretty", false, "show original source without syntax colors, table formatting or diagram previews")
 	f.BoolVar(&o.noWrap, "no-wrap", false, "start with long lines truncated instead of wrapped")
 	f.BoolVar(&o.noUntracked, "no-untracked", false, "exclude untracked files from working tree reviews")
 	f.IntVar(&o.tabWidth, "tab-width", 4, "tab width")

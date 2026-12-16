@@ -65,7 +65,7 @@ func (r *Renderer) Print(w io.Writer, files []*diff.File, anchors review.Anchors
 							li = b.End - 1
 						}
 					}
-				} else if end, ok := h.UnrelatedRun(li); ok && fold && !anchors.AnyIn(fi, hi, li, end) && !format.HasDiagram(h.Lines[li:end]) {
+				} else if end, ok := h.UnrelatedRun(li); ok && fold && !anchors.AnyIn(fi, hi, li, end) && !format.HasPreview(h.Lines[li:end]) {
 					if err := emit(r.Fold(FoldView{Lines: h.Lines[li:end], NumWidth: numW}, o)); err != nil {
 						return err
 					}

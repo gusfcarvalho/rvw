@@ -162,6 +162,31 @@ func (r *Renderer) Mark(hl Highlight) string {
 	}
 }
 
+func (r *Renderer) writeGutter(b *strings.Builder, v LineView, ls lineStyles, first bool) {
+	l := v.Line
+	num := func(n int) string {
+		if n == 0 {
+			return strings.Repeat(" ", v.NumWidth)
+		}
+		return fmt.Sprintf("%*d", v.NumWidth, n)
+	}
+	b.WriteString(r.Mark(v.Highlight))
+	if first {
+		b.WriteString(ls.gutter.Render(" " + num(l.OldNo) + " " + num(l.NewNo) + " "))
+		if v.Thread != nil {
+			ind := ls.gutter
+			ind.Fg, ind.Bold = v.Thread, true
+			b.WriteString(ind.Render("●"))
+		} else {
+			b.WriteString(ls.gutter.Render(" "))
+		}
+		b.WriteString(ls.sign.Render(ls.signText))
+	} else {
+		b.WriteString(ls.gutter.Render(strings.Repeat(" ", GutterWidth(v.NumWidth)-2)))
+	}
+	b.WriteString(ls.base.Render(" "))
+}
+
 // Line renders a diff line as one or more rows.
 func (r *Renderer) Line(v LineView, o Options) []string {
 	var preview []string
@@ -182,11 +207,16 @@ func (r *Renderer) Line(v LineView, o Options) []string {
 	var rail string
 	if v.Format != nil && !o.Raw {
 		runs, rail = v.Format.Runs, v.Format.Rail
+		if v.Format.Table != nil {
+			if rows := r.tableRows(v, o, segs, ls, styles); rows != nil {
+				return rows
+			}
+		}
 		if v.Format.Fence != "" && l.Segments == nil && !l.NoNewline {
 			segs = []diff.Segment{{Text: v.Format.Fence}}
 		}
 	}
-	text, cells := r.cells(segs, l.NoNewline, runs)
+	text, cells := r.cells(segs, l.NoNewline, runs, nil)
 
 	gw := GutterWidth(v.NumWidth)
 	cw := 0
@@ -195,30 +225,10 @@ func (r *Renderer) Line(v LineView, o Options) []string {
 	}
 	ranges := layoutCells(text, cells, cw, o)
 
-	num := func(n int) string {
-		if n == 0 {
-			return strings.Repeat(" ", v.NumWidth)
-		}
-		return fmt.Sprintf("%*d", v.NumWidth, n)
-	}
 	rows := make([]string, 0, len(ranges))
 	for i, rg := range ranges {
 		var b strings.Builder
-		b.WriteString(r.Mark(v.Highlight))
-		if i == 0 {
-			b.WriteString(ls.gutter.Render(" " + num(l.OldNo) + " " + num(l.NewNo) + " "))
-			if v.Thread != nil {
-				ind := ls.gutter
-				ind.Fg, ind.Bold = v.Thread, true
-				b.WriteString(ind.Render("●"))
-			} else {
-				b.WriteString(ls.gutter.Render(" "))
-			}
-			b.WriteString(ls.sign.Render(ls.signText))
-		} else {
-			b.WriteString(ls.gutter.Render(strings.Repeat(" ", gw-2)))
-		}
-		b.WriteString(ls.base.Render(" "))
+		r.writeGutter(&b, v, ls, i == 0)
 		if rail != "" {
 			b.WriteString(styles[headingStyle].Render(rail))
 		}
@@ -248,7 +258,7 @@ type cell struct {
 // cells expands tabs and control characters of the segments and splits the
 // result into styled grapheme cells. Style 0 is the line base, 1 the
 // emphasis of changed words, 2 an annotation.
-func (r *Renderer) cells(segs []diff.Segment, noNewline bool, runs []pretty.Run) (string, []cell) {
+func (r *Renderer) cells(segs []diff.Segment, noNewline bool, runs []pretty.Run, part *pretty.TableCell) (string, []cell) {
 	var b strings.Builder
 	var cells []cell
 	col := 0
@@ -260,8 +270,25 @@ func (r *Renderer) cells(segs []diff.Segment, noNewline bool, runs []pretty.Run)
 	}
 	offset := 0
 	for _, seg := range segs {
-		offset += len(seg.Text)
 		s := seg.Text
+		start := offset
+		offset += len(s)
+		// Keep syntax and word-diff offsets relative to the full source line.
+		if part != nil {
+			if offset <= part.Start {
+				continue
+			}
+			if start >= part.End {
+				break
+			}
+			if offset > part.End {
+				s = s[:part.End-start]
+				offset = part.End
+			}
+			if start < part.Start {
+				s = s[part.Start-start:]
+			}
+		}
 		for len(s) > 0 {
 			for len(runs) > 0 && runs[0].End <= offset-len(s) {
 				runs = runs[1:]
@@ -274,6 +301,8 @@ func (r *Renderer) cells(segs []diff.Segment, noNewline bool, runs []pretty.Run)
 			}
 			c := s[0]
 			switch {
+			case part != nil && strings.HasPrefix(s, `\|`):
+				s = s[1:]
 			case c == '\t':
 				n := r.TabWidth - col%r.TabWidth
 				for range n {
@@ -340,6 +369,13 @@ func layoutCells(text string, cells []cell, cw int, o Options) []cellRange {
 		}
 		return []cellRange{{from, to, false}}
 	}
+	return wrapCells(text, cells, cw, false)
+}
+
+// A table may wrap at any word boundary and consume padding at the break.
+// Source lines preserve all whitespace and only break near the right edge.
+func wrapCells(text string, cells []cell, cw int, column bool) []cellRange {
+	n := len(cells)
 	var out []cellRange
 	for i := 0; i < n || len(out) == 0; {
 		start, w, lastBreak := i, 0, -1
@@ -350,13 +386,24 @@ func layoutCells(text string, cells []cell, cw int, o Options) []cellRange {
 			w += int(cells[i].w)
 			i++
 		}
-		if i < n && lastBreak > start && i-lastBreak < cw/3 {
-			i = lastBreak
+		if i < n && lastBreak > start {
+			if column && text[cells[i].start] != ' ' || !column && i-lastBreak < cw/3 {
+				i = lastBreak
+			}
 		}
 		if i == start && i < n {
 			i++ // a single cell wider than the row
 		}
-		out = append(out, cellRange{start, i, false})
+		end := i
+		if column {
+			for end > start && text[cells[end-1].start] == ' ' {
+				end--
+			}
+			for i < n && text[cells[i].start] == ' ' {
+				i++
+			}
+		}
+		out = append(out, cellRange{start, end, false})
 		if i >= n {
 			break
 		}

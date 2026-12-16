@@ -22,6 +22,7 @@ type Line struct {
 	Rail          string
 	Fence         string // display text replacing a fence delimiter
 	Block         *Block
+	Table         *TableRow
 	before, after *diagram.Scene
 }
 
@@ -112,16 +113,19 @@ func Format(f *diff.File, blob func(string) []byte) File {
 	if kind != "" {
 		for _, h := range f.Hunks {
 			out.group(h.Lines)
+			if kind == "Markdown" {
+				out.groupTables(h.Lines)
+			}
 		}
 	}
 	return out
 }
 
-// HasDiagram prevents a fold of unrelated deletions from swallowing
+// HasPreview prevents a fold of unrelated deletions from swallowing
 // the opening lines of a preview.
-func (f File) HasDiagram(lines []*diff.Line) bool {
+func (f File) HasPreview(lines []*diff.Line) bool {
 	for _, l := range lines {
-		if p := f[l]; p != nil && p.Block != nil {
+		if p := f[l]; p != nil && (p.Block != nil || p.Table != nil) {
 			return true
 		}
 	}
@@ -254,6 +258,10 @@ func (f File) markdown(lines []*diff.Line, old bool) {
 	for i := 0; i < len(lines); {
 		m := fenceRE.FindStringSubmatch(lines[i].Content)
 		if m == nil {
+			if n := f.table(lines[i:], old); n > 0 {
+				i += n
+				continue
+			}
 			if (!old || lines[i].Kind == diff.Removed) && (lines[i].OldNo != 0 || lines[i].NewNo != 0) {
 				f.prose(lines[i])
 			}

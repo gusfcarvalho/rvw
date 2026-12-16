@@ -27,7 +27,8 @@ whole line.
 ## Features
 
 - **Language-aware highlighting.** Code and Markdown fences use syntax colors
-  over the existing diff backgrounds. Preview Mermaid flowcharts and Excalidraw
+  over the existing diff backgrounds. Markdown tables get aligned columns
+  and wrapped cells. Preview Mermaid flowcharts and Excalidraw
   scenes in the terminal, switch to the original text with `P`, or save an
   editable diagram with `Y`.
 - **Word-level highlighting.** Removed and added lines are paired by similarity
@@ -114,7 +115,7 @@ rvw's own flags (everything else is passed to `git diff`):
 | `--print` | print instead of opening the viewer |
 | `--color[=auto\|always\|never]`, `--no-color` | colors when printing |
 | `--theme auto\|dark\|light` | color theme (auto asks the terminal) |
-| `--no-pretty` | start with original source, without syntax colors or diagram previews |
+| `--no-pretty` | start with original source, without syntax colors, table formatting or diagram previews |
 | `--no-wrap` | start with long lines truncated |
 | `--no-untracked` | exclude untracked files from working tree reviews |
 | `--all-files` | show all files in one scroll instead of one at a time |
@@ -182,7 +183,18 @@ fence. The diff keeps its line numbers, red and green backgrounds, and
 word-level emphasis. Press `P` to see the original text. This only changes
 the display. Comments always quote the source.
 
-For example, put this block in a Markdown file and open its diff in rvw.
+Markdown pipe tables render with borders, highlighted headers and left,
+center or right alignment from the separator row. Added and removed rows
+share column widths. Long cells wrap independently. With wrapping off
+(`w`), use `h` and `l` to scroll across the table. Each row keeps its
+original line number for comments and selections. Press `P` to inspect
+the Markdown, including spacing and alignment markers.
+
+Live Git reviews can recognize tables even when the header falls outside
+the diff. Piped patches and saved reviews need the header and separator
+in the patch. Very narrow screens fall back to the original lines.
+
+To preview a diagram, put this block in a Markdown file and open its diff in rvw.
 
 ````markdown
 ```mermaid

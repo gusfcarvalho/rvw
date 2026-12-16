@@ -11,6 +11,7 @@ import (
 
 	"github.com/gusfcarvalho/rvw/internal/diagram"
 	"github.com/gusfcarvalho/rvw/internal/diff"
+	"github.com/gusfcarvalho/rvw/internal/review"
 )
 
 func TestStageFoldedFile(t *testing.T) {
@@ -96,5 +97,56 @@ func TestTallDiagramScroll(t *testing.T) {
 	h.keys("k")
 	if h.m.top != top {
 		t.Fatalf("top %d want %d", h.m.top, top)
+	}
+}
+
+func TestTableCommentAndSource(t *testing.T) {
+	h := newHarness(t)
+	cfg := h.m.cfg
+	const line = "| api | Waiting for a review |"
+	cfg.Files = diff.Parse("--- /dev/null\n+++ b/doc.md\n@@ -0,0 +1,4 @@\n+| Service | Status |\n+| --- | --- |\n+" + line + "\n+| db | Ready |\n")
+	h.m = New(cfg)
+	h.send(tea.WindowSizeMsg{Width: 65, Height: 20})
+	h.keys("j", "j")
+	if got := h.screen(); !strings.Contains(got, "│ api") || !strings.Contains(got, "┼") || h.m.curPos().Line != 2 {
+		t.Fatal(got)
+	}
+	h.keys("P")
+	if got := h.screen(); !strings.Contains(got, line) || strings.Contains(got, "┼") || h.m.curPos().Line != 2 {
+		t.Fatal(got)
+	}
+	h.keys("P", "1")
+	h.typeText("ready yet?")
+	h.keys("ctrl+s")
+	c := h.m.rev.Comments[0]
+	if c.Line != 3 || len(c.Code) != 1 || c.Code[0] != "+"+line || !strings.Contains(h.screen(), "ready yet?") {
+		t.Fatalf("comment %+v\n%s", c, h.screen())
+	}
+	c.Thread = append(c.Thread, review.Message{Role: review.RoleAssistant, Body: "Updated", Diffs: []string{"--- a/doc.md\n+++ b/doc.md\n@@ -1,3 +1,3 @@\n | Service | Status |\n | --- | --- |\n-" + line + "\n+| api | Done |"}})
+	h.keys("D")
+	if got := h.screen(); !strings.Contains(got, "┼") || !strings.Contains(got, "Done") {
+		t.Fatal(got)
+	}
+	h.keys("P")
+	if got := h.screen(); !strings.Contains(got, line) || strings.Contains(got, "┼") {
+		t.Fatal(got)
+	}
+}
+
+func TestTallTableRow(t *testing.T) {
+	h := newHarness(t)
+	cfg := h.m.cfg
+	cfg.Files = diff.Parse("--- /dev/null\n+++ b/doc.md\n@@ -0,0 +1,4 @@\n+Key | Value\n+--- | ---\n+foo | " + strings.Repeat("long description ", 30) + "\n+bar | end\n")
+	h.m = New(cfg)
+	h.send(tea.WindowSizeMsg{Width: 46, Height: 10})
+	h.keys("j", "j")
+	top := h.m.top
+	h.keys("j")
+	if h.m.top <= top || h.m.curPos().Line != 2 {
+		t.Fatal(h.screen())
+	}
+	h.m.page(6)
+	if h.m.top <= top+1 || h.m.curPos().Line != 2 {
+		t.Fatal(h.screen())
 	}
 }

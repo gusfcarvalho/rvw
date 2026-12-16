@@ -387,10 +387,10 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// Scroll through a preview taller than the viewport before moving away.
+// Scroll through tall wrapped lines, table rows and diagrams before moving away.
 func (m *Model) step(dir int) {
-	if m.diagramAt(m.curPos()) != nil {
-		first, last := m.tFirst[m.cursor], m.tLast[m.cursor]
+	first, last := m.tFirst[m.cursor], m.tLast[m.cursor]
+	if last-first+1 > m.viewHeight() {
 		if dir > 0 && last >= m.top+m.viewHeight() || dir < 0 && first < m.top {
 			m.scroll(dir)
 			return
@@ -404,7 +404,7 @@ func (m *Model) page(rows int) {
 		return
 	}
 	cur := max(m.top, m.tFirst[m.cursor])
-	if m.diagramAt(m.curPos()) != nil && m.tLast[m.cursor]-m.tFirst[m.cursor]+1 > m.viewHeight() {
+	if m.tLast[m.cursor]-m.tFirst[m.cursor]+1 > m.viewHeight() {
 		if rows > 0 && m.tLast[m.cursor] >= m.top+m.viewHeight() || rows < 0 && m.tFirst[m.cursor] < m.top {
 			m.top = max(m.tFirst[m.cursor], min(m.top+rows, m.tLast[m.cursor]-m.viewHeight()+1))
 			return
