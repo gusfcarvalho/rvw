@@ -162,8 +162,15 @@ func (m *Model) detailRows(c *review.Comment, d *replyView) []string {
 		}
 		return rows
 	}
-	for _, line := range strings.Split(ansi.Hardwrap(" "+ch.path+"  "+ch.hunk.Header, m.width, true), "\n") {
-		rows = append(rows, m.bar([]render.Span{span(line, render.Style{Fg: t.HunkFg, Bold: true})}, nil))
+	var staged []render.Span
+	width := m.width
+	if m.stagedChanges[ch.key] {
+		staged = []render.Span{span("✓ staged ", render.Style{Fg: t.Ok, Bold: true})}
+		width -= ansi.StringWidth("✓ staged ")
+	}
+	for _, line := range strings.Split(ansi.Hardwrap(" "+ch.path+"  "+ch.hunk.Header, width, true), "\n") {
+		rows = append(rows, m.bar([]render.Span{span(line, render.Style{Fg: t.HunkFg, Bold: true})}, staged))
+		staged = nil
 	}
 	numW := render.NumWidth(&diff.File{Hunks: []*diff.Hunk{ch.hunk}})
 	for i, l := range ch.hunk.Lines {

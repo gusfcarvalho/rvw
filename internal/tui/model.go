@@ -47,6 +47,9 @@ type Config struct {
 	Blob func(string) []byte
 	// Stage is nil for saved reviews, stdin and non-working-tree diffs.
 	Stage func(*diff.File) error
+	// StagePatch applies a patch to the index, after checking that the
+	// working tree has its result when inWorktree is set. Nil with Stage.
+	StagePatch func(patch string, inWorktree bool) error
 }
 
 // Result reports what happened during the session.
@@ -136,6 +139,10 @@ type Model struct {
 	collapsed []bool
 	staged    []bool
 	anchors   review.Anchors
+	// stagedLines are lines staged with a range selection, stagedChanges
+	// the reply changes staged from the summary (by change key).
+	stagedLines   map[*diff.Line]bool
+	stagedChanges map[string]bool
 
 	targets  []review.Position
 	tindex   map[review.Position]int
@@ -158,6 +165,7 @@ type Model struct {
 	list          listState
 	submit        *submitState
 	pendingDelete *review.Comment
+	pendingStage  *stageRequest
 
 	status    string
 	statusErr bool
@@ -205,6 +213,8 @@ func New(cfg Config) *Model {
 		lastPos:       map[int]review.Position{},
 		collapsed:     make([]bool, len(cfg.Files)),
 		staged:        make([]bool, len(cfg.Files)),
+		stagedLines:   map[*diff.Line]bool{},
+		stagedChanges: map[string]bool{},
 		fileRows:      make([][]row, len(cfg.Files)),
 		fileDirty:     make([]bool, len(cfg.Files)),
 	}
@@ -400,7 +410,7 @@ func (m *Model) layoutFile(fi int) []row {
 	hpos := review.Position{File: fi, Hunk: -1, Line: -1}
 	threads, pending := m.anchors.FileThreads(fi)
 	rows := []row{{kind: rkFileHeader, pos: hpos, text: m.r.FileHeader(render.FileHeaderView{
-		File: f, Staged: m.staged[fi], Collapsed: m.collapsed[fi], Viewed: m.rev.IsViewed(f.Path()), Threads: threads, Pending: pending,
+		File: f, Staged: m.staged[fi], StagedLines: m.stagedCount(fi), Collapsed: m.collapsed[fi], Viewed: m.rev.IsViewed(f.Path()), Threads: threads, Pending: pending,
 	}, o)}}
 	rows = m.appendThreads(rows, hpos, gw)
 	if !m.collapsed[fi] {
@@ -419,7 +429,7 @@ func (m *Model) layoutFile(fi int) []row {
 					li = end - 1
 					continue
 				}
-				lv := render.LineView{Line: l, NumWidth: numW, Format: format[l]}
+				lv := render.LineView{Line: l, NumWidth: numW, Format: format[l], Staged: m.stagedLines[l]}
 				lv.Block, lv.WithSource = m.preview(pos)
 				if lv.Block != nil && !lv.WithSource {
 					li = lv.Block.End - 1

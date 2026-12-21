@@ -161,18 +161,16 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	case ovStage:
 		switch key {
 		case "y", "enter":
-			m.overlay = ovNone
-			fi := m.curPos().File
-			f := m.files[fi]
-			if err := m.cfg.Stage(f); err != nil {
+			r := m.pendingStage
+			m.overlay, m.pendingStage = ovNone, nil
+			status, err := r.run()
+			if err != nil {
 				m.setStatus(firstLine(err.Error()), true)
 				return nil
 			}
-			m.staged[fi] = true
-			m.dirty(fi)
-			m.setStatus("Staged "+f.DisplayPath(), false)
+			m.setStatus(status, false)
 		case "n", "esc", "q":
-			m.overlay = ovNone
+			m.overlay, m.pendingStage = ovNone, nil
 		}
 		return nil
 	case ovDelete:
@@ -273,10 +271,13 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	case "a":
 		m.toggleAllFiles()
 	case "A":
-		if m.cfg.Stage == nil {
-			m.setStatus("Staging is available only in a live working tree review", false)
-		} else {
-			m.overlay = ovStage
+		switch {
+		case m.selStart >= 0:
+			if m.canStage(m.cfg.StagePatch != nil) {
+				m.stageSelection()
+			}
+		case m.canStage(m.cfg.Stage != nil):
+			m.stageFile()
 		}
 	case "Y":
 		m.saveDiagram()

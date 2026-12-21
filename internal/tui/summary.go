@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -29,9 +30,12 @@ type replyView struct {
 
 type change struct {
 	path   string
+	file   *diff.File
 	hunk   *diff.Hunk
 	format pretty.File
 	raw    string
+	// key identifies the change across visits, for its staged mark.
+	key string
 }
 
 func (m *Model) openSummary(c *review.Comment) {
@@ -70,7 +74,8 @@ func (d *replyView) selectReply(c *review.Comment, index int) {
 	}
 	d.reply = (index + len(d.messages)) % len(d.messages)
 	d.thread = false
-	_, blocks := c.Thread[d.messages[d.reply]].Content()
+	msg := d.messages[d.reply]
+	_, blocks := c.Thread[msg].Content()
 	for _, block := range blocks {
 		block = strings.ReplaceAll(block, "\r\n", "\n")
 		files := diff.ParseBlock(block, c.File)
@@ -81,7 +86,11 @@ func (d *replyView) selectReply(c *review.Comment, index int) {
 		for _, f := range files {
 			for _, h := range f.Hunks {
 				worddiff.AnnotateHunk(h)
-				d.changes = append(d.changes, change{path: f.DisplayPath(), hunk: h, format: pretty.Format(&diff.File{NewPath: f.Path(), Hunks: []*diff.Hunk{h}}, nil)})
+				d.changes = append(d.changes, change{
+					path: f.DisplayPath(), file: f, hunk: h,
+					format: pretty.Format(&diff.File{NewPath: f.Path(), Hunks: []*diff.Hunk{h}}, nil),
+					key:    fmt.Sprintf("%s/%d/%d", c.ID, msg, len(d.changes)),
+				})
 			}
 		}
 	}
@@ -106,6 +115,13 @@ func (m *Model) updateSummary(key string) tea.Cmd {
 		}
 	case "x":
 		m.toggleResolved(c)
+	case "A":
+		switch {
+		case d == nil:
+			m.setStatus("open a reply's changes to stage one (enter)", false)
+		case m.canStage(m.cfg.StagePatch != nil):
+			m.stageChange(c, d)
+		}
 	case "r":
 		return m.openEditor(edReply, c, 0)
 	case "e":

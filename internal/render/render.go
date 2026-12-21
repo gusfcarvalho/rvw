@@ -104,6 +104,8 @@ type LineView struct {
 	// Thread is the color of the thread indicator; nil when the line has no
 	// comment.
 	Thread color.Color
+	// Staged marks a line staged on its own (shown when it has no thread).
+	Staged bool
 }
 
 type lineStyles struct {
@@ -177,6 +179,10 @@ func (r *Renderer) writeGutter(b *strings.Builder, v LineView, ls lineStyles, fi
 			ind := ls.gutter
 			ind.Fg, ind.Bold = v.Thread, true
 			b.WriteString(ind.Render("●"))
+		} else if v.Staged {
+			ind := ls.gutter
+			ind.Fg, ind.Bold = r.Theme.Ok, true
+			b.WriteString(ind.Render("✓"))
 		} else {
 			b.WriteString(ls.gutter.Render(" "))
 		}
@@ -480,9 +486,11 @@ type FileHeaderView struct {
 	Collapsed bool
 	Viewed    bool
 	Staged    bool
-	Focused   bool
-	Threads   int
-	Pending   int
+	// StagedLines counts lines staged on their own, when not Staged.
+	StagedLines int
+	Focused     bool
+	Threads     int
+	Pending     int
 }
 
 // FileHeader renders the header row of a file.
@@ -541,6 +549,8 @@ func (r *Renderer) FileHeader(v FileHeaderView, o Options) string {
 	}
 	if v.Staged {
 		right = append(right, Span{"✓ staged  ", Style{Fg: t.Ok, Bold: true}})
+	} else if v.StagedLines > 0 {
+		right = append(right, Span{fmt.Sprintf("✓ %d staged  ", v.StagedLines), Style{Fg: t.Ok}})
 	}
 	if v.Viewed {
 		right = append(right, Span{"✓ viewed  ", Style{Fg: t.Ok}})

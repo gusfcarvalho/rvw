@@ -44,7 +44,8 @@ whole line.
   counterpart in the new text is folded into a single row (`o` to show it).
 - **Untracked files** appear as additions in working tree reviews. Git's
   ignore rules and path filters apply. You can review and comment on new files
-  without staging them. Press `A` to stage a file when you’re ready.
+  without staging them. Press `A` to stage a file when you’re ready, or select
+  lines with `v` and press `A` to stage only those.
 - **Everything `git diff` accepts**: `rvw main...HEAD`, `rvw --cached`,
   `rvw HEAD~3 -- docs/`, `rvw --no-index a b`, `git diff | rvw`. Output formats
   rvw does not render (`--stat`, `--name-only`, `--word-diff`, …) go straight to git.
@@ -159,7 +160,7 @@ A git ref named `comments` or `version` would collide with these; use
 | `v`, `shift+↑`/`shift+↓`, `J`/`K` | select a range of lines (`ctrl`/`cmd`/`alt`+arrows too, when the terminal passes them on); then `c` or `1`…`5` |
 | `r` / `e` / `d` / `x` | reply / edit / delete / resolve the thread on the line |
 | `m` | mark the file as viewed (folds it) |
-| `A` | stage the current file, even when folded (`enter` confirms, `esc` cancels) |
+| `A` | stage the current file, even when folded, or only the selected lines (`enter` confirms, `esc` cancels) |
 | `P` | switch between pretty view and original source, including in reply diffs |
 | `Y` | save the selected diagram as an editable `.excalidraw` file |
 | `z` / `Z` | fold the file / all files |
@@ -170,6 +171,7 @@ A git ref named `comments` or `version` would collide with these; use
 | `S` | submit the review: confirm all pending comments |
 | `E`, `ctrl+x` | save a snapshot: diff + comments + this exact screen (`ctrl+x` works anywhere, even while typing a comment) |
 | `t` | switch between the conversation and the diff inside an open reply |
+| `A` (in a reply) | stage the change shown, if the working tree has it |
 | `?` | open help, scroll with `↑`/`↓` or `space`/`b`, close with `esc` |
 | `q` | quit (asks if comments are still pending) |
 
@@ -235,6 +237,19 @@ after opening rvw. It also handles untracked files, deletions, and both paths
 of a rename. The file stays in the current review with a staged badge.
 Reopen rvw to refresh the diff. Staging is disabled for saved patches, piped
 input, staged changes, and comparisons between commits.
+
+To stage part of a file, select lines with `v` (or `shift+↑`/`shift+↓`) and
+press `A`. rvw stages exactly the changed lines you selected, like splitting a
+hunk in `git add -p`: added lines outside the selection are left out and
+removed lines outside it are kept. Staged lines get a `✓` in the gutter and the
+file header counts them. You can stage more of the same file later. Renamed,
+binary and conflicted files can only be staged whole.
+
+Changes attached to a reply can be staged one at a time. Open the reply (`R`
+then `enter`, or `D` on the line), step to a change with `←`/`→` and press `A`.
+rvw first checks that the working tree has the change, so it only stages what
+the reply actually did. It fails if the index no longer matches the
+change's old lines, for example after staging the file.
 
 ## Sharing a review
 

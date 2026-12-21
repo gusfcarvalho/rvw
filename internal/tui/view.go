@@ -254,6 +254,9 @@ func (m *Model) statusBar() string {
 					key("t", "diff")
 				} else {
 					key("t", "thread")
+					if m.cfg.StagePatch != nil && d.changes[d.block].hunk != nil {
+						key("A", "stage")
+					}
 				}
 			}
 			key("↑↓", "scroll")
@@ -272,6 +275,9 @@ func (m *Model) statusBar() string {
 	case m.selStart >= 0:
 		left = append(left, span(" VISUAL ", render.Style{Fg: t.PanelBg, Bg: t.Accent, Bold: true}))
 		key("c 1-5", "comment on range")
+		if m.cfg.StagePatch != nil {
+			key("A", "stage lines")
+		}
 		key("⇧↑↓", "extend")
 		key("esc", "cancel")
 	default:

@@ -55,7 +55,8 @@ file, by default .rvw/review.json at the repository root, written so an LLM
 can read it and act on it; it can also reply inside the threads.
 
 Working tree reviews include non-ignored untracked files as additions.
-Use --no-untracked for tracked files only. Press A and confirm to stage a file.
+Use --no-untracked for tracked files only. Press A and confirm to stage a file,
+or only the selected lines after v.
 
 Any argument rvw does not know is passed to git diff, so everything you do
 with git diff works: rvw main...HEAD, rvw --cached, rvw HEAD~3 -- docs/.
@@ -74,7 +75,7 @@ Keys (press ? in the viewer for the full list):
   j/k ↓/↑  move              c / enter  comment (or reply)    S  submit review
   ←/→      prev/next file    1 … 5      comment, question, issue, suggestion, nit
   n/p      next/prev hunk    v ⇧↑/⇧↓    select lines          q  quit
-  P        pretty / source   Y          save diagram          A  stage file
+  P        pretty / source   Y          save diagram          A  stage file/selection
   R        review summary    D          inspect reply changes
   o/O      show removed lines with no counterpart (here/all)
 
@@ -252,6 +253,7 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 		cfg.Blob = gitx.Blob
 		if interactive {
 			cfg.Stage = gitx.Stager(rev.Repository, gitArgs)
+			cfg.StagePatch = gitx.PatchStager(rev.Repository, gitArgs)
 		}
 	}
 	if src == fromFile {

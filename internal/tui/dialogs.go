@@ -429,6 +429,7 @@ var replyKeys = helpSection{"Inside a reply with diffs", [][2]string{
 	{"←/→ or p/n", "previous / next change in this reply"},
 	{"tab/shift+tab", "next / previous reply with diffs"},
 	{"enter or D", "same as t"},
+	{"A", "stage the change shown, if the working tree has it"},
 }}
 
 var summaryHelp = []helpSection{
@@ -481,7 +482,7 @@ var helpSections = []helpSection{
 		{"r / e / d", "reply / edit your message / delete thread"},
 		{"x", "resolve or reopen the thread"},
 		{"m", "toggle viewed status (marking viewed folds and advances)"},
-		{"A", "stage the whole file, even when folded (enter confirms)"},
+		{"A", "stage the whole file, even when folded, or only the selected lines (enter confirms)"},
 		{"S", "submit the review and confirm pending comments"},
 		{"E or ctrl+x", "save a snapshot (ctrl+x works anywhere)"},
 	}},
@@ -574,11 +575,11 @@ func (m *Model) helpView() []string {
 }
 
 func (m *Model) stageView() []string {
-	t := m.r.Theme
+	t, r := m.r.Theme, m.pendingStage
 	b := m.r.NewPanel(max(12, min(m.width-4, 74)), t.Accent, t.Accent, true)
-	b.Top([]render.Span{span("Stage file?", render.Style{Fg: t.Accent, Bold: true})}, nil)
-	b.Text(m.files[m.curPos().File].DisplayPath(), render.Style{Bold: true})
-	b.Text("git add stages the entire current file, including edits made since opening this review.", render.Style{Fg: t.Dim})
+	b.Top([]render.Span{span(r.title, render.Style{Fg: t.Accent, Bold: true})}, nil)
+	b.Text(r.subject, render.Style{Bold: true})
+	b.Text(r.note, render.Style{Fg: t.Dim})
 	b.Bottom([]render.Span{span("enter stage · esc cancel", render.Style{Fg: t.Accent})})
 	return b.Rows()
 }
