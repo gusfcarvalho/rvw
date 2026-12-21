@@ -2,7 +2,9 @@
 package tui
 
 import (
+	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,11 +47,23 @@ type Config struct {
 	NoPretty bool
 	// Blob supplies the preimage of a live Git hunk for document parsing.
 	Blob func(string) []byte
-	// Stage is nil for saved reviews, stdin and non-working-tree diffs.
-	Stage func(*diff.File) error
-	// StagePatch applies a patch to the index, after checking that the
-	// working tree has its result when inWorktree is set. Nil with Stage.
-	StagePatch func(patch string, inWorktree bool) error
+	// Git is nil for saved reviews, stdin and non-working-tree diffs.
+	Git Git
+}
+
+// Git is the repository of a live review of the working tree.
+type Git interface {
+	// StageFile runs git add on a whole file of the diff.
+	StageFile(*diff.File) error
+	// Apply applies a patch made from Diff to the index.
+	Apply(patch string) error
+	// Diff is the current diff of a file from the index to the working
+	// tree, empty when it has nothing left to stage.
+	Diff(path string) (string, error)
+	// Read returns the current lines of a file, none when deleted.
+	Read(path string) ([]string, error)
+	// Snapshot records the working tree and the review in Git.
+	Snapshot(review []byte, message string) (string, error)
 }
 
 // Result reports what happened during the session.
@@ -58,6 +72,8 @@ type Result struct {
 	Submitted bool
 	SaveErr   error
 	Snapshots []string
+	// Round is the round recorded on submit, if any.
+	Round *review.Round
 }
 
 // Run starts the viewer and blocks until the user quits.
@@ -139,10 +155,19 @@ type Model struct {
 	collapsed []bool
 	staged    []bool
 	anchors   review.Anchors
-	// stagedLines are lines staged with a range selection, stagedChanges
-	// the reply changes staged from the summary (by change key).
-	stagedLines   map[*diff.Line]bool
-	stagedChanges map[string]bool
+	// stagedLines are lines staged with a range selection.
+	stagedLines map[*diff.Line]bool
+	// fresh caches the current diff and lines of files touched by
+	// staging, states the state of reply changes; staging clears both.
+	fresh  map[string]*freshFile
+	states map[string]changeState
+	// replies caches the parsed reply changes of every comment.
+	replies map[*review.Comment][][]*change
+
+	// comments are the threads shown: resolved ones only with
+	// showResolved.
+	comments     []*review.Comment
+	showResolved bool
 
 	targets  []review.Position
 	tindex   map[review.Position]int
@@ -214,7 +239,8 @@ func New(cfg Config) *Model {
 		collapsed:     make([]bool, len(cfg.Files)),
 		staged:        make([]bool, len(cfg.Files)),
 		stagedLines:   map[*diff.Line]bool{},
-		stagedChanges: map[string]bool{},
+		fresh:         map[string]*freshFile{},
+		states:        map[string]changeState{},
 		fileRows:      make([][]row, len(cfg.Files)),
 		fileDirty:     make([]bool, len(cfg.Files)),
 	}
@@ -227,7 +253,8 @@ func New(cfg Config) *Model {
 	for i, f := range m.files {
 		m.collapsed[i] = m.rev.IsViewed(f.Path()) || f.Added+f.Removed > largeDiff && pretty.Kind(f) != "Excalidraw" || generatedFiles[path.Base(f.Path())]
 	}
-	m.anchors = review.Index(m.files, m.rev.Comments)
+	m.syncComments()
+	m.anchors = review.Index(m.files, m.comments)
 	m.buildTargets()
 	for i, p := range m.targets {
 		if !p.IsHeader() {
@@ -242,7 +269,10 @@ func New(cfg Config) *Model {
 	if n := len(m.anchors.Detached); n > 0 {
 		m.setStatus(plural(n, "comment")+" target files outside this diff (C lists them)", false)
 	}
-	if cfg.View == nil && len(m.rev.Comments) > 0 {
+	if ids := m.autoResolve(); len(ids) > 0 {
+		m.setStatus(resolvedStatus(ids), false)
+	}
+	if cfg.View == nil && len(m.comments) > 0 {
 		if len(m.files) == 0 || m.rev.Summary != "" || hasAssistantReply(m.rev) {
 			m.openSummary(nil)
 		}
@@ -542,11 +572,86 @@ func (m *Model) highlight(t int) render.Highlight {
 
 // reindex re-anchors comments after the review changed.
 func (m *Model) reindex(fi int) {
-	m.anchors = review.Index(m.files, m.rev.Comments)
+	m.syncComments()
+	m.replies = nil
+	m.anchors = review.Index(m.files, m.comments)
 	if fi >= 0 && pretty.Kind(m.files[fi]) != "" {
 		m.buildTargets()
 	}
 	m.dirty(fi)
+}
+
+// syncComments lists the threads shown, hiding resolved ones unless asked.
+// An open summary stays on its thread while it is shown.
+func (m *Model) syncComments() {
+	var cur *review.Comment
+	if s := m.summary; s != nil && s.index < len(m.comments) {
+		cur = m.comments[s.index]
+	}
+	m.comments = m.comments[:0]
+	for _, c := range m.rev.Comments {
+		if m.showResolved || c.Status != review.CommentResolved {
+			m.comments = append(m.comments, c)
+		}
+	}
+	s := m.summary
+	switch i := slices.Index(m.comments, cur); {
+	case s == nil:
+	case len(m.comments) == 0:
+		m.summary = nil
+	case i >= 0:
+		s.index = i
+	default:
+		s.index, s.detail = min(s.index, len(m.comments)-1), nil
+	}
+}
+
+// hiddenResolved counts the resolved threads not shown.
+func (m *Model) hiddenResolved() int {
+	if m.showResolved {
+		return 0
+	}
+	return len(m.rev.Comments) - len(m.comments)
+}
+
+func (m *Model) noComments() string {
+	if n := m.hiddenResolved(); n > 0 {
+		return "no open comments: " + plural(n, "resolved thread") + " hidden (H shows them)"
+	}
+	return "no comments yet"
+}
+
+// toggleShowResolved shows or hides resolved threads.
+func (m *Model) toggleShowResolved() {
+	m.showResolved = !m.showResolved
+	m.reindex(-1)
+	m.buildTargets()
+	m.ensureVisible()
+	if m.showResolved {
+		m.setStatus("showing resolved threads (H hides them)", false)
+	} else {
+		m.setStatus("hiding resolved threads (H shows them)", false)
+	}
+}
+
+// snapshotRound records the submitted round in Git and moves the resolved
+// comments into it, so they stay in the history but leave the review. The
+// review keeps them when the snapshot fails.
+func (m *Model) snapshotRound() (*review.Round, error) {
+	if m.cfg.Git == nil {
+		return nil, nil
+	}
+	data, err := m.rev.Encode()
+	if err != nil {
+		return nil, err
+	}
+	commit, err := m.cfg.Git.Snapshot(data, fmt.Sprintf("rvw round %d: %s", len(m.rev.Rounds)+1, m.cfg.ReviewPath))
+	if err != nil {
+		return nil, err
+	}
+	round := m.rev.Archive(commit, m.now())
+	m.reindex(-1)
+	return &round, nil
 }
 
 func (m *Model) persist() {

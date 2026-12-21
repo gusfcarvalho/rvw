@@ -70,10 +70,11 @@ func TestSummaryReviewByReply(t *testing.T) {
 	if c1.Status != review.CommentSubmitted || c2.Status != review.CommentResolved || h.saves != 1 {
 		t.Fatalf("resolved wrong thread: %s %s saves=%d", c1.Status, c2.Status, h.saves)
 	}
-	check("latest c2", "latest c1")
-	h.keys("esc")
+	// The resolved thread leaves the summary until H shows it.
+	check("1 resolved hidden", "Fix c2")
+	h.keys("H", "j")
 	check("✓ resolved", "latest c2")
-	h.keys("x", "esc")
+	h.keys("x", "H", "esc")
 	if c2.Status != review.CommentPending || m.summary != nil || pos != m.curPos() || top != m.top {
 		t.Fatalf("status %v summary %v pos %v → %v top %v → %v", c2.Status, m.summary, pos, m.curPos(), top, m.top)
 	}
@@ -112,7 +113,7 @@ func TestSummaryDetachedReplyAndSnapshot(t *testing.T) {
 	if c.Status != review.CommentResolved || c.Thread[4].Body != "follow up" || len(c.Thread[3].Diffs) != 2 || len(stored.Comments[0].Thread) != 4 {
 		t.Fatalf("lost reply or changed wrong comment: %+v", c)
 	}
-	h.keys("esc", "esc", "d", "y", "d", "y", "c", "q")
+	h.keys("H", "esc", "esc", "d", "y", "d", "y", "c", "q")
 	if !m.done || len(m.rev.Comments) != 0 {
 		t.Fatal("failed to exit empty review")
 	}

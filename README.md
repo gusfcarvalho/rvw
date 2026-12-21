@@ -60,7 +60,12 @@ whole line.
   Replies an LLM appends to a thread show up inline the next time you open rvw.
 - **Review replies from the summary.** Select a comment, step through the
   changes attached to one reply at a time, then resolve it or ask a follow-up.
-  This works even after a fix removes the original line from the diff.
+  This works even after a fix removes the original line from the diff. Each
+  change is checked against your files (staged, not staged, superseded by a
+  later reply, or not in the working tree) and can be staged with `A`.
+- **Resolved threads get out of the way.** They are hidden (`H` shows them),
+  threads whose changes are all staged resolve themselves, and submitting
+  archives resolved threads in a Git snapshot of the round.
 - **Comments follow the code.** When lines move, comments move with them; when the
   code is gone they are shown as *outdated* with the snapshot they were made on.
 - One file at a time (`←`/`→` to switch, `a` for all files), soft wrapping (or
@@ -171,7 +176,7 @@ A git ref named `comments` or `version` would collide with these; use
 | `S` | submit the review: confirm all pending comments |
 | `E`, `ctrl+x` | save a snapshot: diff + comments + this exact screen (`ctrl+x` works anywhere, even while typing a comment) |
 | `t` | switch between the conversation and the diff inside an open reply |
-| `A` (in a reply) | stage the change shown, if the working tree has it |
+| `H` | show or hide resolved threads |
 | `?` | open help, scroll with `↑`/`↓` or `space`/`b`, close with `esc` |
 | `q` | quit (asks if comments are still pending) |
 
@@ -239,17 +244,17 @@ Reopen rvw to refresh the diff. Staging is disabled for saved patches, piped
 input, staged changes, and comparisons between commits.
 
 To stage part of a file, select lines with `v` (or `shift+↑`/`shift+↓`) and
-press `A`. rvw stages exactly the changed lines you selected, like splitting a
-hunk in `git add -p`: added lines outside the selection are left out and
-removed lines outside it are kept. Staged lines get a `✓` in the gutter and the
-file header counts them. You can stage more of the same file later. Renamed,
-binary and conflicted files can only be staged whole.
+press `A`. rvw stages the changed lines you selected as they are now in the
+working tree, like splitting a hunk in `git add -p`: added lines outside the
+selection are left out and removed lines outside it are kept. The patch comes
+from a fresh diff against the index, so it applies even in `rvw HEAD` reviews
+and after earlier partial staging. Staged lines get a `✓` in the gutter and
+the file header counts them. Renamed, binary and conflicted files can only be
+staged whole.
 
-Changes attached to a reply can be staged one at a time. Open the reply (`R`
-then `enter`, or `D` on the line), step to a change with `←`/`→` and press `A`.
-rvw first checks that the working tree has the change, so it only stages what
-the reply actually did. It fails if the index no longer matches the
-change's old lines, for example after staging the file.
+Changes attached to replies are staged the same way: rvw finds the lines a
+change wrote in the current file and stages the diff of those lines. See
+[Staging an answer](#staging-an-answer).
 
 ## Sharing a review
 
@@ -329,7 +334,9 @@ changes a default and its test could look like this.
 ```
 
 Use the files immediately before and after that reply's edits. Include every
-affected file and leave unrelated work out. The top-level `patch` still holds
+affected file and leave unrelated work out. rvw looks for each block's `+` and
+context lines in the current files, so they must be copied exactly; line
+numbers only help to choose between equal matches. The top-level `patch` still holds
 the review's original diff in self-contained files. Text-only answers can
 omit `diffs`. Fenced `diff` or `patch` blocks in an assistant's `body` work too.
 
@@ -348,15 +355,66 @@ recorded screen.
 | `tab` / `shift+tab` | cycle between replies with diffs on this comment |
 | `t`, `enter` or `D` | switch between the change and the full conversation with the original selection |
 | `}` / `{` | next / previous comment |
+| `a` | switch between this reply's change and all changes of the comment |
+| `A` | stage the change shown, or everything highlighted in all changes |
 | `x` | resolve or reopen the selected thread |
+| `H` | show or hide resolved threads |
 | `r` / `e` / `d` | reply, edit your last message or delete the selected thread |
 | `f` | jump to the original location when available |
 | `esc` | return to the cards, then to the main diff |
 
 Each change shows one hunk, with its file, line numbers and word highlights.
-Incomplete snippets stay readable as supplied. These are snapshots provided
-by the assistant. rvw neither applies them nor checks them against your files.
-Use `D` on a thread in the main diff to inspect the same changes in place.
+Incomplete snippets stay readable as supplied. Use `D` on a thread in the
+main diff to inspect the same changes in place. In a live working tree
+review, each change is checked against your files and marked:
+
+| Mark | Meaning |
+| --- | --- |
+| not staged | the working tree has the change and the index does not yet |
+| ✓ staged | the index has it too (or it was committed) |
+| superseded by c4 | a later change rewrote the lines it wrote; stage that one |
+| not in the working tree | the files do not have it: the reply's diff may be wrong |
+
+Summary cards count them, for example `3 diff blocks · 1 to stage · 1 superseded`.
+
+### Staging an answer
+
+A reply's diff describes its own edit, from the files before it to the files
+after it. When several comments changed the same lines, say c2 and then c4 on
+one paragraph, only the last diff still matches the file, and the index may
+never have held the text the first one started from. So rvw never applies a
+reply's diff to the index. It finds the lines the change wrote in the current
+file and stages the current diff of those lines, as `git add -p` would.
+
+- `A` on a change stages its lines. Staging c4 stages the paragraph with both
+  fixes, and the confirmation names the other comments whose changes are on
+  those lines.
+- `a` shows all changes of the comment as staging sees them: the current diff
+  around every change of its replies, with what `A` stages highlighted.
+- Staged lines include your own unstaged edits on them: the index cannot hold
+  a fix without the line it fixes.
+
+A thread resolves itself when the changes of its latest reply are all staged,
+including changes superseded by a staged one. This also happens when rvw
+opens, after staging outside rvw. Resolved threads are hidden: `H` shows them,
+`x` reopens one.
+
+### Rounds
+
+Submitting a live working tree review (`S`) records the round in Git: a commit
+under `refs/rvw/rounds` holds the working tree, untracked files included, and
+the review at `.rvw/review.json`. Your index, working tree and branches are not
+touched. Resolved threads then leave `review.json`, so the next round starts
+with open threads only, and are listed in its `rounds` entry:
+
+```sh
+git log --oneline refs/rvw/rounds                    # one commit per round
+git show refs/rvw/rounds:.rvw/review.json            # the review as submitted
+git diff refs/rvw/rounds~1 refs/rvw/rounds -- docs/  # what changed between rounds
+```
+
+Delete the ref (`git update-ref -d refs/rvw/rounds`) to drop the history. When
+the snapshot fails, the submit still goes through and resolved threads stay.
 
 ## Development
 

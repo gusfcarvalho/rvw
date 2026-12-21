@@ -182,7 +182,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 			m.reindex(fi)
 			if s := m.summary; s != nil {
 				s.detail = nil
-				if len(m.rev.Comments) == 0 {
+				if len(m.comments) == 0 {
 					m.summary = nil
 				} else {
 					m.moveCard(0)
@@ -272,13 +272,14 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 		m.toggleAllFiles()
 	case "A":
 		switch {
+		case !m.canStage():
 		case m.selStart >= 0:
-			if m.canStage(m.cfg.StagePatch != nil) {
-				m.stageSelection()
-			}
-		case m.canStage(m.cfg.Stage != nil):
+			m.stageSelection()
+		default:
 			m.stageFile()
 		}
+	case "H":
+		m.toggleShowResolved()
 	case "Y":
 		m.saveDiagram()
 	case "1", "2", "3", "4", "5":
@@ -541,7 +542,11 @@ func (m *Model) toggleResolved(c *review.Comment) {
 		m.setStatus(c.ID+" reopened", false)
 	} else {
 		c.Status = review.CommentResolved
-		m.setStatus(c.ID+" resolved", false)
+		if m.showResolved {
+			m.setStatus(c.ID+" resolved", false)
+		} else {
+			m.setStatus(c.ID+" resolved and hidden (H shows resolved threads)", false)
+		}
 	}
 	c.UpdatedAt = m.now()
 	m.reindex(m.fileOf(c))

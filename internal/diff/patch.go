@@ -6,26 +6,13 @@ import (
 	"strings"
 )
 
-// Pick says how a changed line takes part in a partial patch.
-type Pick uint8
-
-const (
-	// Skip leaves the change out: an added line is dropped and a removed
-	// line stays, as context.
-	Skip Pick = iota
-	// Take includes the change.
-	Take
-	// Done marks a change already applied to the patch target (staged
-	// earlier), so it is part of the base the patch applies to.
-	Done
-)
-
-// Patch renders the changes picked in f as a git patch, like git add -p
-// does with a split hunk. Lines keep the hunk's order, so after realigning
-// the staged text reads as the diff shows it. Hunks without picked changes
-// are left out and line numbers account for changes marked Done. It returns
-// the patch and the number of changed lines it holds.
-func Patch(f *File, pick func(*Line) Pick) (string, int, error) {
+// Patch renders the picked changes of f as a git patch, like git add -p
+// does with a split hunk: added lines that are not picked are dropped and
+// removed lines that are not picked stay, as context. Lines keep the hunk's
+// order, so after realigning the staged text reads as the diff shows it.
+// Hunks without picked changes are left out. It returns the patch and the
+// number of changed lines it holds.
+func Patch(f *File, picked func(*Line) bool) (string, int, error) {
 	switch {
 	case f.Binary:
 		return "", 0, errors.New("binary files can only be staged whole")
@@ -37,12 +24,11 @@ func Patch(f *File, pick func(*Line) Pick) (string, int, error) {
 	created, deleted := f.Status == StatusAdded, f.Status == StatusDeleted
 	var body strings.Builder
 	total := 0
-	// shift is how far earlier Done changes moved the base, delta how far
-	// the hunks written so far move the result.
-	shift, delta := 0, 0
+	// delta is how far the hunks written so far move the result.
+	delta := 0
 	for _, h := range f.Hunks {
 		var lines []string
-		oldN, newN, changed, moved := 0, 0, 0, 0
+		oldN, newN, changed := 0, 0, 0
 		emit := func(prefix string, l *Line) {
 			lines = append(lines, prefix+l.Content)
 			if l.NoNewline {
@@ -56,24 +42,13 @@ func Patch(f *File, pick func(*Line) Pick) (string, int, error) {
 			}
 		}
 		for _, l := range h.Lines {
-			p := pick(l)
 			switch {
 			case l.Kind == Context:
 				emit(" ", l)
-			case l.Kind == Added && p == Done:
-				created = false
-				emit(" ", l)
-				moved++
-			case l.Kind == Added && p == Take:
-				emit("+", l)
+			case picked(l):
+				emit(l.Kind.Prefix(), l)
 				changed++
-			case l.Kind == Added:
-			case p == Done:
-				moved--
-			case p == Take:
-				emit("-", l)
-				changed++
-			default:
+			case l.Kind == Removed:
 				emit(" ", l)
 				deleted = false
 			}
@@ -82,8 +57,6 @@ func Patch(f *File, pick func(*Line) Pick) (string, int, error) {
 		if h.OldCount == 0 {
 			before = h.OldStart
 		}
-		before += shift
-		shift += moved
 		if changed == 0 {
 			continue
 		}

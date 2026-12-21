@@ -36,9 +36,14 @@ const Instructions = `This is a code review produced with rvw on the output of "
 	`before your edits. Use one small block per change, with --- a/path, +++ b/path, ` +
 	`accurate @@ -old,count +new,count @@ headers and context, - and + lines. Include all ` +
 	`affected files, even outside the original diff. Omit diffs for text-only replies. ` +
-	`The reviewer can step through these blocks in rvw. They are never applied by rvw. ` +
+	`rvw finds each block's + and context lines in the current files to show, check and ` +
+	`stage the change, so copy them exactly. When several comments change the same lines, ` +
+	`describe each comment's own edit; rvw stages shared lines together. ` +
 	`Comments with "status": "resolved" need no action; "outdated": true means the code no ` +
-	`longer appears in the diff. When present, "patch" is the full diff the review was made ` +
+	`longer appears in the diff. "rounds" lists the submitted rounds: each "commit" is a Git ` +
+	`snapshot of the working tree at that submit, with the review at .rvw/review.json, ` +
+	`including resolved comments since removed from this file (listed in "archived"). ` +
+	`When present, "patch" is the full diff the review was made ` +
 	`on and "view" is the reviewer's screen state (cursor, open dialogs, terminal).`
 
 // Status of the whole review.
@@ -226,12 +231,23 @@ type Review struct {
 	SubmittedAt  *time.Time `json:"submitted_at,omitempty"`
 	ViewedFiles  []string   `json:"viewed_files,omitempty"`
 	Comments     []*Comment `json:"comments"`
+	// Rounds are the snapshots taken at each submit, oldest first.
+	Rounds []Round `json:"rounds,omitempty"`
 	// Patch is the diff the review was made on. It is set in self-contained
 	// review files (snapshots, exports, reviews of a diff read from stdin);
 	// opening such a file shows this diff instead of running git diff.
 	Patch string `json:"patch,omitempty"`
 	// View is the viewer state saved with a snapshot.
 	View *ViewState `json:"view,omitempty"`
+}
+
+// Round is a submitted round, snapshotted in Git.
+type Round struct {
+	Number      int       `json:"number"`
+	Commit      string    `json:"commit"`
+	SubmittedAt time.Time `json:"submitted_at"`
+	// Archived lists the resolved comments moved into the snapshot.
+	Archived []string `json:"archived,omitempty"`
 }
 
 // New creates an empty review.
@@ -247,15 +263,57 @@ func New(reviewer string, now time.Time) *Review {
 	}
 }
 
-// NextID returns an unused comment id ("c1", "c2", ...).
+// NextID returns an unused comment id ("c1", "c2", ...), never one of an
+// archived comment.
 func (r *Review) NextID() string {
 	n := 0
-	for _, c := range r.Comments {
-		if v, err := strconv.Atoi(strings.TrimPrefix(c.ID, "c")); err == nil && v > n {
+	use := func(id string) {
+		if v, err := strconv.Atoi(strings.TrimPrefix(id, "c")); err == nil && v > n {
 			n = v
 		}
 	}
+	for _, c := range r.Comments {
+		use(c.ID)
+	}
+	for _, round := range r.Rounds {
+		for _, id := range round.Archived {
+			use(id)
+		}
+	}
 	return "c" + strconv.Itoa(n+1)
+}
+
+// Archive removes the resolved comments and records them in a new round
+// snapshotted as commit. It returns the round.
+func (r *Review) Archive(commit string, now time.Time) Round {
+	round := Round{Number: len(r.Rounds) + 1, Commit: commit, SubmittedAt: now}
+	kept := r.Comments[:0]
+	for _, c := range r.Comments {
+		if c.Status == CommentResolved {
+			round.Archived = append(round.Archived, c.ID)
+		} else {
+			kept = append(kept, c)
+		}
+	}
+	clear(r.Comments[len(kept):])
+	r.Comments = kept
+	r.Rounds = append(r.Rounds, round)
+	return round
+}
+
+// Encode renders the review as saved.
+func (r *Review) Encode() ([]byte, error) {
+	r.Schema = SchemaVersion
+	r.Tool = "rvw"
+	r.Instructions = Instructions
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(r); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // Pending returns the comments not yet submitted.
@@ -336,9 +394,18 @@ func Load(path string) (*Review, error) {
 	if err != nil {
 		return nil, err
 	}
+	r, err := Decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return r, nil
+}
+
+// Decode parses a review document, such as one archived in a snapshot.
+func Decode(data []byte) (*Review, error) {
 	var r Review
 	if err := json.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, err
 	}
 	if r.Comments == nil {
 		r.Comments = []*Comment{}
@@ -362,21 +429,14 @@ func EnsureDir(dir string) error {
 
 // Save writes the review atomically.
 func Save(path string, r *Review) error {
-	r.Schema = SchemaVersion
-	r.Tool = "rvw"
-	r.Instructions = Instructions
 	dir := filepath.Dir(path)
 	if err := EnsureDir(dir); err != nil {
 		return err
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(r); err != nil {
+	data, err := r.Encode()
+	if err != nil {
 		return err
 	}
-	data := buf.Bytes()
 	tmp, err := os.CreateTemp(dir, ".review-*.json")
 	if err != nil {
 		return err

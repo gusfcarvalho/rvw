@@ -83,7 +83,8 @@ Review replies (R then enter on a card, or D on a commented line):
   t              switch between the conversation and the diff
   ←/→ or p/n     previous / next change in this reply
   tab/shift+tab  next / previous reply with diffs
-  x              resolve or reopen the thread
+  a / A          all changes of the comment / stage the change shown
+  x              resolve or reopen the thread (H shows resolved threads)
   esc            go back`
 
 func newRootCmd() *cobra.Command {
@@ -252,8 +253,9 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 	if src == fromGit {
 		cfg.Blob = gitx.Blob
 		if interactive {
-			cfg.Stage = gitx.Stager(rev.Repository, gitArgs)
-			cfg.StagePatch = gitx.PatchStager(rev.Repository, gitArgs)
+			if w := gitx.NewWorktree(rev.Repository, gitArgs, !o.noUntracked, path); w != nil {
+				cfg.Git = w
+			}
 		}
 	}
 	if src == fromFile {
@@ -294,6 +296,10 @@ func run(o *options, gitArgs []string, stdout, stderr io.Writer) error {
 		switch {
 		case res.Submitted:
 			fmt.Fprintf(stderr, "rvw: review submitted (%s, %d comments) → %s\n", rev.Verdict.Label(), n, rel)
+			if r := res.Round; r != nil {
+				fmt.Fprintf(stderr, "rvw: round %d snapshot %s, %d resolved comments archived (git show %.12s:%s)\n",
+					r.Number, gitx.RoundsRef, len(r.Archived), r.Commit, gitx.SnapshotReview)
+			}
 		case pending > 0:
 			fmt.Fprintf(stderr, "rvw: %d comments (%d pending, not submitted) saved → %s\n", n, pending, rel)
 		default:

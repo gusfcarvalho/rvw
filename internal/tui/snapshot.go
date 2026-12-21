@@ -119,7 +119,7 @@ func (m *Model) captureView() *review.ViewState {
 		v.Target = m.pendingDelete.ID
 	}
 	if s := m.summary; s != nil {
-		v.Summary = &review.SummaryState{Comment: m.rev.Comments[s.index].ID, Offset: s.offset}
+		v.Summary = &review.SummaryState{Comment: m.comments[s.index].ID, Offset: s.offset}
 		if d := s.detail; d != nil {
 			v.Summary.Detail, v.Summary.Inline, v.Summary.Thread = true, d.inline, d.thread
 			v.Summary.Block, v.Summary.Top = d.block, d.top
@@ -198,13 +198,17 @@ func (m *Model) restoreView(v *review.ViewState) {
 	m.layout()
 	if s := v.Summary; s != nil {
 		if c := m.rev.Find(s.Comment); c != nil {
+			if !slices.Contains(m.comments, c) {
+				m.showResolved = true
+				m.reindex(-1)
+			}
 			m.openSummary(c)
 			m.summary.offset = s.Offset
 			if s.Detail {
 				m.inspect(c, s.Inline)
 				d := m.summary.detail
 				if i := slices.Index(d.messages, s.Message); i >= 0 {
-					d.selectReply(c, i)
+					m.selectReply(d, c, i)
 					d.block = max(0, min(s.Block, len(d.changes)-1))
 					d.thread = s.Thread
 				}
@@ -253,7 +257,7 @@ func (m *Model) restoreView(v *review.ViewState) {
 func (m *Model) restoreEditor(e *review.EditorState) {
 	anchor, ok := m.targetOf(e.Anchor)
 	if m.summary != nil {
-		if e.Mode == "new" || m.rev.Comments[m.summary.index].ID != e.Comment {
+		if e.Mode == "new" || m.comments[m.summary.index].ID != e.Comment {
 			return
 		}
 	} else {

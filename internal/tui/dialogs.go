@@ -22,8 +22,12 @@ type listState struct {
 }
 
 func (m *Model) openList(kind overlay) {
-	if kind == ovComments && len(m.rev.Comments) == 0 {
-		m.setStatus("no comments yet: press c on a line to add one", false)
+	if kind == ovComments && len(m.comments) == 0 {
+		msg := "no comments yet: press c on a line to add one"
+		if m.hiddenResolved() > 0 {
+			msg = m.noComments()
+		}
+		m.setStatus(msg, false)
 		return
 	}
 	m.overlay = kind
@@ -33,7 +37,7 @@ func (m *Model) openList(kind overlay) {
 	cur := m.curPos()
 	for i, it := range m.list.items {
 		if (kind == ovFiles && it == cur.File) ||
-			(kind == ovComments && m.fileOf(m.rev.Comments[it]) == cur.File) {
+			(kind == ovComments && m.fileOf(m.comments[it]) == cur.File) {
 			m.list.cursor = i
 			break
 		}
@@ -44,7 +48,7 @@ func (m *Model) listLabel(kind overlay, i int) string {
 	if kind == ovFiles {
 		return m.files[i].DisplayPath()
 	}
-	c := m.rev.Comments[i]
+	c := m.comments[i]
 	body := ""
 	if len(c.Thread) > 0 {
 		body = c.Thread[0].Body
@@ -55,7 +59,7 @@ func (m *Model) listLabel(kind overlay, i int) string {
 func (m *Model) filterList() {
 	n := len(m.files)
 	if m.overlay == ovComments {
-		n = len(m.rev.Comments)
+		n = len(m.comments)
 	}
 	f := strings.ToLower(m.list.filter)
 	m.list.items = m.list.items[:0]
@@ -96,7 +100,7 @@ func (m *Model) updateList(k tea.KeyPressMsg) tea.Cmd {
 	case "tab":
 		if m.overlay == ovComments && len(l.items) > 0 {
 			m.overlay = ovNone
-			m.inspect(m.rev.Comments[l.items[l.cursor]], true)
+			m.inspect(m.comments[l.items[l.cursor]], true)
 		}
 		return nil
 	case "enter":
@@ -117,7 +121,7 @@ func (m *Model) updateList(k tea.KeyPressMsg) tea.Cmd {
 			m.clampTop()
 			return nil
 		}
-		m.jumpToComment(m.rev.Comments[it])
+		m.jumpToComment(m.comments[it])
 		return nil
 	}
 	if k.Text != "" {
@@ -196,13 +200,20 @@ func (m *Model) updateSubmit(k tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+s", "ctrl+enter", "alt+enter":
 		pending := len(m.rev.Pending())
 		m.rev.Submit(review.Verdicts[s.verdict], s.ta.Value(), m.now())
+		status := fmt.Sprintf("review submitted: %d comments confirmed", pending)
+		if round, err := m.snapshotRound(); err != nil {
+			status += " · " + firstLine(err.Error())
+		} else if round != nil {
+			m.result.Round = round
+			status += fmt.Sprintf(" · round %d saved, %s archived", round.Number, plural(len(round.Archived), "resolved comment"))
+		}
 		m.persist()
 		if m.result.SaveErr != nil {
 			return nil
 		}
 		m.result.Submitted = true
 		m.overlay, m.submit = ovNone, nil
-		m.setStatus(fmt.Sprintf("review submitted: %d comments confirmed", pending), false)
+		m.setStatus(status, false)
 		m.dirtyAll()
 		m.quit()
 		return nil
@@ -311,7 +322,7 @@ func (m *Model) listView() []string {
 	title := "Files"
 	total := len(m.files)
 	if m.overlay == ovComments {
-		title, total = "Comments", len(m.rev.Comments)
+		title, total = "Comments", len(m.comments)
 	}
 	b.Top([]render.Span{span(fmt.Sprintf("%s (%d)", title, total), render.Style{Fg: t.Accent, Bold: true})}, nil)
 	filter := l.filter
@@ -387,7 +398,7 @@ func (m *Model) fileItem(fi, width int) []render.Span {
 
 func (m *Model) commentItem(ci int) []render.Span {
 	t := m.r.Theme
-	c := m.rev.Comments[ci]
+	c := m.comments[ci]
 	body := ""
 	if len(c.Thread) > 0 {
 		body = firstLine(c.Thread[0].Body)
@@ -429,7 +440,8 @@ var replyKeys = helpSection{"Inside a reply with diffs", [][2]string{
 	{"←/→ or p/n", "previous / next change in this reply"},
 	{"tab/shift+tab", "next / previous reply with diffs"},
 	{"enter or D", "same as t"},
-	{"A", "stage the change shown, if the working tree has it"},
+	{"a", "this reply's diff / all changes of the comment in the working tree"},
+	{"A", "stage the change shown (all changes: everything highlighted)"},
 }}
 
 var summaryHelp = []helpSection{
@@ -444,6 +456,7 @@ var summaryHelp = []helpSection{
 		{"g/G", "top / bottom"},
 		{"{ / }", "previous / next comment"},
 		{"x", "resolve or reopen the selected thread"},
+		{"H", "show or hide resolved threads"},
 		{"r / e / d", "reply / edit your message / delete thread"},
 		{"f", "go to the original file and line if available"},
 		{"P", "pretty view (tables and diagrams) / original source"},
@@ -480,7 +493,8 @@ var helpSections = []helpSection{
 		{"⇧↑/⇧↓ or K/J", "extend selection, then press c or 1–5 to comment"},
 		{"ctrl/cmd/alt", "with ↑/↓ also extends selection where supported"},
 		{"r / e / d", "reply / edit your message / delete thread"},
-		{"x", "resolve or reopen the thread"},
+		{"x", "resolve or reopen the thread (resolved threads are hidden)"},
+		{"H", "show or hide resolved threads"},
 		{"m", "toggle viewed status (marking viewed folds and advances)"},
 		{"A", "stage the whole file, even when folded, or only the selected lines (enter confirms)"},
 		{"S", "submit the review and confirm pending comments"},

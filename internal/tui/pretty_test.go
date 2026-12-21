@@ -20,17 +20,17 @@ func TestStageFoldedFile(t *testing.T) {
 	if h.m.overlay != ovNone {
 		t.Fatal("staging without a live repo")
 	}
-	var staged []*diff.File
-	h.m.cfg.Stage = func(f *diff.File) error { staged = append(staged, f); return nil }
+	g := &fakeGit{}
+	h.m.cfg.Git = g
 	h.keys("z", "A")
-	if !strings.Contains(h.screen(), "Stage file?") || len(staged) != 0 {
+	if !strings.Contains(h.screen(), "Stage file?") || len(g.stagedFiles) != 0 {
 		t.Fatal(h.screen())
 	}
 	h.keys("esc", "A", "enter")
-	if len(staged) != 1 || staged[0] != h.m.files[0] || !h.m.collapsed[0] || !h.m.staged[0] || !h.m.curPos().IsHeader() {
+	if len(g.stagedFiles) != 1 || g.stagedFiles[0] != h.m.files[0] || !h.m.collapsed[0] || !h.m.staged[0] || !h.m.curPos().IsHeader() {
 		t.Fatal(h.screen())
 	}
-	h.m.cfg.Stage = func(*diff.File) error { return errors.New("index locked") }
+	g.err = errors.New("index locked")
 	h.keys("right", "A", "y")
 	if !h.m.statusErr || !strings.Contains(h.screen(), "index locked") || h.m.staged[1] {
 		t.Fatal(h.screen())

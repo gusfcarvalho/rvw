@@ -1,17 +1,12 @@
 package tui
 
 import (
-	"fmt"
 	"math"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/gusfcarvalho/rvw/internal/diff"
-	"github.com/gusfcarvalho/rvw/internal/pretty"
 	"github.com/gusfcarvalho/rvw/internal/review"
-	"github.com/gusfcarvalho/rvw/internal/worddiff"
 )
 
 // The summary has its own selection and scroll state. Reviewing a reply
@@ -22,28 +17,20 @@ type summaryState struct {
 }
 
 type replyView struct {
-	inline, thread    bool
-	messages          []int // thread indexes of replies with attachments
-	reply, block, top int
-	changes           []change
-}
-
-type change struct {
-	path   string
-	file   *diff.File
-	hunk   *diff.Hunk
-	format pretty.File
-	raw    string
-	// key identifies the change across visits, for its staged mark.
-	key string
+	// all shows every change of the comment as staging sees it, instead
+	// of one reply's diff.
+	inline, thread, all bool
+	messages            []int // thread indexes of replies with attachments
+	reply, block, top   int
+	changes             []*change
 }
 
 func (m *Model) openSummary(c *review.Comment) {
-	if len(m.rev.Comments) == 0 {
-		m.setStatus("no comments yet", false)
+	if len(m.comments) == 0 {
+		m.setStatus(m.noComments(), false)
 		return
 	}
-	m.summary = &summaryState{index: max(slices.Index(m.rev.Comments, c), 0)}
+	m.summary = &summaryState{index: max(slices.Index(m.comments, c), 0)}
 	m.setStatus("", false)
 }
 
@@ -55,17 +42,19 @@ func (m *Model) inspect(c *review.Comment, inline bool) {
 	if m.summary == nil {
 		m.openSummary(c)
 	}
+	// Check the replies against the files as they are now.
+	m.refresh()
 	d := &replyView{inline: inline}
 	m.summary.detail = d
-	for i, msg := range c.Thread {
-		if _, blocks := msg.Content(); len(blocks) > 0 {
+	for i, changes := range m.replyChanges(c) {
+		if len(changes) > 0 {
 			d.messages = append(d.messages, i)
 		}
 	}
-	d.selectReply(c, len(d.messages)-1)
+	m.selectReply(d, c, len(d.messages)-1)
 }
 
-func (d *replyView) selectReply(c *review.Comment, index int) {
+func (m *Model) selectReply(d *replyView, c *review.Comment, index int) {
 	d.top, d.block = 0, 0
 	d.changes = nil
 	if len(d.messages) == 0 {
@@ -74,35 +63,16 @@ func (d *replyView) selectReply(c *review.Comment, index int) {
 	}
 	d.reply = (index + len(d.messages)) % len(d.messages)
 	d.thread = false
-	msg := d.messages[d.reply]
-	_, blocks := c.Thread[msg].Content()
-	for _, block := range blocks {
-		block = strings.ReplaceAll(block, "\r\n", "\n")
-		files := diff.ParseBlock(block, c.File)
-		if len(files) == 0 {
-			d.changes = append(d.changes, change{raw: block})
-			continue
-		}
-		for _, f := range files {
-			for _, h := range f.Hunks {
-				worddiff.AnnotateHunk(h)
-				d.changes = append(d.changes, change{
-					path: f.DisplayPath(), file: f, hunk: h,
-					format: pretty.Format(&diff.File{NewPath: f.Path(), Hunks: []*diff.Hunk{h}}, nil),
-					key:    fmt.Sprintf("%s/%d/%d", c.ID, msg, len(d.changes)),
-				})
-			}
-		}
-	}
+	d.changes = m.replyChanges(c)[d.messages[d.reply]]
 }
 
 func (m *Model) moveCard(delta int) {
-	m.summary.index = max(0, min(len(m.rev.Comments)-1, m.summary.index+delta))
+	m.summary.index = max(0, min(len(m.comments)-1, m.summary.index+delta))
 }
 
 func (m *Model) updateSummary(key string) tea.Cmd {
 	s := m.summary
-	c := m.rev.Comments[s.index]
+	c := m.comments[s.index]
 	d := s.detail
 	switch key {
 	case "esc", "R":
@@ -119,9 +89,11 @@ func (m *Model) updateSummary(key string) tea.Cmd {
 		switch {
 		case d == nil:
 			m.setStatus("open a reply's changes to stage one (enter)", false)
-		case m.canStage(m.cfg.StagePatch != nil):
-			m.stageChange(c, d)
+		case m.canStage():
+			m.stageReply(c, d)
 		}
+	case "H":
+		m.toggleShowResolved()
 	case "r":
 		return m.openEditor(edReply, c, 0)
 	case "e":
@@ -142,11 +114,11 @@ func (m *Model) updateSummary(key string) tea.Cmd {
 			m.moveCard(-1)
 		}
 		if d != nil {
-			m.inspect(m.rev.Comments[s.index], d.inline)
+			m.inspect(m.comments[s.index], d.inline)
 		}
 	default:
 		if d != nil {
-			d.navigate(c, key, m.viewHeight())
+			m.navigateReply(c, d, key)
 			return nil
 		}
 		switch key {
@@ -159,7 +131,7 @@ func (m *Model) updateSummary(key string) tea.Cmd {
 		case "g", "home":
 			s.index = 0
 		case "G", "end":
-			s.index = len(m.rev.Comments) - 1
+			s.index = len(m.comments) - 1
 		case "space", "pgdown", "ctrl+d":
 			m.moveCard(m.visibleCards())
 		case "b", "pgup", "ctrl+u":
@@ -169,15 +141,22 @@ func (m *Model) updateSummary(key string) tea.Cmd {
 	return nil
 }
 
-func (d *replyView) navigate(c *review.Comment, key string, height int) {
+func (m *Model) navigateReply(c *review.Comment, d *replyView, key string) {
+	height := m.viewHeight()
 	switch key {
 	case "tab":
-		d.selectReply(c, d.reply+1)
+		m.selectReply(d, c, d.reply+1)
+		d.all = false
 	case "shift+tab":
-		d.selectReply(c, d.reply-1)
+		m.selectReply(d, c, d.reply-1)
+		d.all = false
 	case "t", "enter", "D":
 		if len(d.changes) > 0 {
 			d.thread, d.top = !d.thread, 0
+		}
+	case "a":
+		if len(d.changes) > 0 {
+			d.all, d.thread, d.top = !d.all, false, 0
 		}
 	case "n", "right", "p", "left":
 		if len(d.changes) > 0 {
@@ -186,7 +165,7 @@ func (d *replyView) navigate(c *review.Comment, key string, height int) {
 				delta = -1
 			}
 			d.block = max(0, min(d.block+delta, len(d.changes)-1))
-			d.thread, d.top = false, 0
+			d.thread, d.all, d.top = false, false, 0
 		}
 	case "j", "down":
 		d.top++
@@ -217,8 +196,8 @@ func (m *Model) clickCard(y int) {
 	if s.detail != nil || row < 0 || row >= m.visibleCards()*cardHeight {
 		return
 	}
-	if index := s.offset + row/cardHeight; index < len(m.rev.Comments) {
+	if index := s.offset + row/cardHeight; index < len(m.comments) {
 		s.index = index
-		m.inspect(m.rev.Comments[index], false)
+		m.inspect(m.comments[index], false)
 	}
 }

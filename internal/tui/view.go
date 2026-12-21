@@ -208,7 +208,7 @@ func (m *Model) topBar() string {
 		left = append(left, span(fmt.Sprintf("  %d/%d ", p.File+1, len(m.files)), render.Style{Fg: t.Dim}),
 			span(m.files[p.File].DisplayPath(), render.Style{Fg: t.Fg, Bold: true}))
 	}
-	total, pending := len(m.rev.Comments), len(m.rev.Pending())
+	total, pending := len(m.comments), len(m.rev.Pending())
 	var right []render.Span
 	switch {
 	case pending > 0:
@@ -216,6 +216,9 @@ func (m *Model) topBar() string {
 			span(fmt.Sprintf(" / %s ", plural(total, "comment")), render.Style{Fg: t.Dim}))
 	case total > 0:
 		right = append(right, span(" "+plural(total, "comment")+" ", render.Style{Fg: t.Dim}))
+	}
+	if n := m.hiddenResolved(); n > 0 {
+		right = append(right, span(fmt.Sprintf("%d resolved hidden ", n), render.Style{Fg: t.Dim}))
 	}
 	if m.rev.Status == review.StatusSubmitted && pending == 0 {
 		right = append(right, span("✓ submitted ", render.Style{Fg: t.Ok}))
@@ -254,14 +257,19 @@ func (m *Model) statusBar() string {
 					key("t", "diff")
 				} else {
 					key("t", "thread")
-					if m.cfg.StagePatch != nil && d.changes[d.block].hunk != nil {
+					if d.all {
+						key("a", "this reply")
+					} else {
+						key("a", "all changes")
+					}
+					if m.cfg.Git != nil {
 						key("A", "stage")
 					}
 				}
 			}
 			key("↑↓", "scroll")
 		}
-		if m.rev.Comments[m.summary.index].Status == review.CommentResolved {
+		if m.comments[m.summary.index].Status == review.CommentResolved {
 			key("x", "reopen")
 		} else {
 			key("x", "resolve")
@@ -275,20 +283,20 @@ func (m *Model) statusBar() string {
 	case m.selStart >= 0:
 		left = append(left, span(" VISUAL ", render.Style{Fg: t.PanelBg, Bg: t.Accent, Bold: true}))
 		key("c 1-5", "comment on range")
-		if m.cfg.StagePatch != nil {
+		if m.cfg.Git != nil {
 			key("A", "stage lines")
 		}
 		key("⇧↑↓", "extend")
 		key("esc", "cancel")
 	default:
-		if m.cfg.Stage != nil {
+		if m.cfg.Git != nil {
 			key("A", "stage")
 		}
 		key("c", "comment")
 		key("1-5", "kind")
 		key("v/⇧↑↓", "select")
 		key("←/→", "file")
-		if len(m.rev.Comments) > 0 {
+		if len(m.comments) > 0 {
 			key("R", "summary")
 		}
 		if m.raw {

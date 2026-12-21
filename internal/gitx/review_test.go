@@ -35,15 +35,16 @@ func TestStager(t *testing.T) {
 	git("add", "old")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial")
 	for _, args := range [][]string{{"--staged"}, {"--cached"}, {"--no-index"}, {"-R"}, {"HEAD", "HEAD"}, {"HEAD...HEAD"}, {"HEAD..HEAD"}} {
-		if Stager(root, args) != nil {
+		if NewWorktree(root, args, true) != nil {
 			t.Errorf("staging enabled for %v", args)
 		}
 	}
 	t.Chdir(filepath.Join(root, "sub"))
-	stage := Stager(root, []string{"--relative", "HEAD", "--", "."})
-	if stage == nil {
+	w := NewWorktree(root, []string{"--relative", "HEAD", "--", "."}, true)
+	if w == nil {
 		t.Fatal("staging disabled")
 	}
+	stage := w.StageFile
 	if err := stage(&diff.File{NewPath: ":[ab] file", Status: diff.StatusAdded}); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestStager(t *testing.T) {
 		t.Errorf("staged %q", got)
 	}
 	t.Chdir(root)
-	stage = Stager(root, nil)
+	stage = NewWorktree(root, nil, true).StageFile
 	for _, path := range []string{".", "sub", "../other", "missing"} {
 		if stage(&diff.File{NewPath: path}) == nil {
 			t.Errorf("accepted %q", path)

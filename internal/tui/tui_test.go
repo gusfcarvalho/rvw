@@ -156,12 +156,12 @@ func TestCommentLifecycle(t *testing.T) {
 		t.Fatalf("thread has %d messages", len(c.Thread))
 	}
 
-	// Resolve and reopen.
+	// Resolving hides the thread; H shows it again to reopen it.
 	h.keys("x")
-	if c.Status != review.CommentResolved {
-		t.Errorf("status = %s, want resolved", c.Status)
+	if c.Status != review.CommentResolved || m.lastThreadAt(m.curPos()) != nil {
+		t.Errorf("status = %s, want resolved and hidden", c.Status)
 	}
-	h.keys("x")
+	h.keys("H", "x")
 	if c.Status != review.CommentPending {
 		t.Errorf("status = %s, want pending", c.Status)
 	}
